@@ -69,6 +69,10 @@ public:
     // Para cuando la app no va a poder seguir (por ejemplo, el QML no cargó): informa, espera un poco a que
     // se mande y recién ahí sale con «codigo».
     void informarYSalir(const QString &contexto, const QString &detalle, int codigo);
+    // En Android, la app pasó a primer plano (true) o a segundo plano (false): en segundo plano Android la
+    // puede cerrar y eso no es una falla. Con QGuiApplication se hace solo; las apps cuya interfaz no es de
+    // Qt (Kotlin, con Qt en un servicio) lo avisan acá.
+    void marcarEnCurso(bool enCurso);
 
     static QUrl destino();
 
@@ -88,7 +92,6 @@ private:
     QJsonObject datosEquipo() const;
     void mandarSiguiente(QStringList archivos, int raiz, std::function<void()> alTerminar);
     void programarEnvio();
-    void marcarEnCurso(bool enCurso);
 
     QString carpeta_;
     bool iniciado_ = false;

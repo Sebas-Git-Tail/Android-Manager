@@ -4,11 +4,9 @@
 #include "Plataforma.h"
 #include "Rutas.h"
 
-#include <QClipboard>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
-#include <QGuiApplication>
 #include <QRegularExpression>
 #include <QSettings>
 #include <QTcpSocket>
@@ -202,14 +200,6 @@ void Servidor::desactivar()
     emit salidaCambio();
     emit autorizadoCambio();
     emit activadoCambio();
-}
-
-void Servidor::copiarClave()
-{
-    if (clavePublica_.isEmpty())
-        return;
-    QGuiApplication::clipboard()->setText(clavePublica_);
-    emit avisar(tr("Clave copiada"));
 }
 
 void Servidor::ejecutar(const QString &accion)

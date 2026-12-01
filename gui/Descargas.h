@@ -108,9 +108,8 @@ public:
 
     Q_INVOKABLE void descargar();
     Q_INVOKABLE void cancelar();
-    Q_INVOKABLE void pegar();                    // agrega lo del portapapeles a las URLs
-    Q_INVOKABLE void abrirYoutubeMusic();
-    Q_INVOKABLE bool ver(int fila);              // falso si no hay ninguna app para abrirlo
+    Q_INVOKABLE void pegarTexto(const QString &texto);   // agrega lo del portapapeles (lo lee la interfaz) a las URLs
+    Q_INVOKABLE QString ruta(int fila) const;    // para abrirlo desde la interfaz ("" si no hay)
     // Borrar con «Deshacer»: el archivo se esconde (mismo lugar, otro nombre) y recién se borra con
     // confirmarBorrado() (cuando se va el aviso) o al cerrar la app; deshacerBorrado() lo vuelve a poner
     Q_INVOKABLE bool borrar(int fila);

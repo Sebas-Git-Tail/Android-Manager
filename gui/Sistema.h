@@ -28,6 +28,8 @@ public:
     QString paginaPedida() const { return pagina; }
     bool aLaVista() const;
 
+    // La interfaz (Kotlin) avisa cuando la app pasa a primer plano o a segundo plano
+    Q_INVOKABLE void ponerALaVista(bool aLaVista);
     Q_INVOKABLE void pedirAcceso();          // abre la pantalla de Ajustes de esta app
     Q_INVOKABLE void cancelarTodo();         // antes de salir con una tarea en curso (corta sin esperar)
 
@@ -50,6 +52,7 @@ private:
     QString pagina;
     QTimer notificacion;             // la notificación se actualiza como mucho una vez por segundo
     bool acceso = false;
+    bool aLaVista_ = true;
     bool servicioActivo = false;     // se pidió el servicio y Android lo aceptó
     bool hayTareaAntes = false;
     bool notificacionesPedidas = false;

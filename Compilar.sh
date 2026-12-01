@@ -35,7 +35,13 @@ QT="$QT" tests/correr.sh > /dev/null || { echo "Fallan las pruebas (tests/correr
 # una copia vieja (Qt no borra lo que ya copió a la compilación, y las copias con rsync tampoco)
 rm -f android/libs/arm64-v8a/libentorno.tar.so "$BUILD/android-build/libs/arm64-v8a/libentorno.tar.so"
 [[ -f android/assets/entorno.tgz && -f android/assets/entorno.firma ]] || { echo "Falta android/assets/entorno.tgz: corré Preparar-binarios.sh" >&2; exit 1; }
+# Desde la 1.14.0 la interfaz es Kotlin y no QML: que no queden en la compilación las bibliotecas de Qt Quick
+# de antes, y que androiddeployqt vuelva a copiar android/build.gradle (Kotlin y Compose) en vez de dejar la
+# plantilla de Qt que haya quedado de una compilación anterior
+rm -f "$BUILD"/android-build/libs/arm64-v8a/{libQt6Quick,libQt6Qml,libQt6Svg,libqml_,libplugins_qmltooling}*.so \
+      "$BUILD/android-build/build.gradle" "$BUILD/android-build/Android-Manager.apk"
 cmake --build "$BUILD" --target apk
+grep -q "Jetpack Compose" "$BUILD/android-build/build.gradle" || { echo "Se compiló con la plantilla de Gradle de Qt y no con android/build.gradle" >&2; exit 1; }
 
 SIN_FIRMAR="$BUILD/android-build/build/outputs/apk/release/android-build-release-unsigned.apk"
 VERSION=$(grep -oP "project\(\w+ VERSION \K[0-9.]+" gui/CMakeLists.txt)   # el nombre del APK lleva la versión
@@ -49,5 +55,3 @@ done
 "$HERRAMIENTAS/apksigner" verify "$APK"
 rm -f "$APK".idsig
 ls -la "$APK"
-# Errores de QML que si no recién se verían en el celular (no frena: el APK ya quedó)
-./Revisar-qml.sh "$BUILD" || echo "OJO: revisá los avisos de qmllint de arriba"

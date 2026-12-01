@@ -42,13 +42,16 @@ void pedirAccesoArchivos()
     QJniObject intent("android/content/Intent", "(Ljava/lang/String;Landroid/net/Uri;)V",
                       cadena(QStringLiteral("android.settings.MANAGE_APP_ALL_FILES_ACCESS_PERMISSION")).object<jstring>(),
                       uri.object());
+    // El contexto es el servicio de Qt (la interfaz es Kotlin): sin esta marca, Android no deja abrir una pantalla
+    intent.callObjectMethod("addFlags", "(I)Landroid/content/Intent;", jint(0x10000000));   // FLAG_ACTIVITY_NEW_TASK
     contexto().callMethod<void>("startActivity", "(Landroid/content/Intent;)V", intent.object());
+    QJniEnvironment().checkAndClearExceptions();
 }
 
 void pedirNotificaciones()
 {
-    contexto().callMethod<void>("requestPermissions", "([Ljava/lang/String;I)V",
-                                arregloDeUna(QStringLiteral("android.permission.POST_NOTIFICATIONS")), jint(1));
+    // Los permisos se piden desde una pantalla: lo hace la actividad de Kotlin (Puente.kt)
+    QJniObject::callStaticMethod<void>("com/sebastian/androidmanager/Puente", "pedirNotificaciones", "()V");
     QJniEnvironment().checkAndClearExceptions();
 }
 
@@ -119,14 +122,7 @@ void programarRecordatorio(qint64 ultimoRespaldoMs, int dias)
 
 QString paginaPedida()
 {
-    const QJniObject actividad = QJniObject(QNativeInterface::QAndroidApplication::context());
-    const QJniObject intent = actividad.callObjectMethod("getIntent", "()Landroid/content/Intent;");
-    QString pagina;
-    if (intent.isValid())
-        pagina = intent.callObjectMethod("getStringExtra", "(Ljava/lang/String;)Ljava/lang/String;",
-                                         cadena(QStringLiteral("pagina")).object<jstring>()).toString();
-    QJniEnvironment().checkAndClearExceptions();
-    return pagina;
+    return {};    // la notificación abre la actividad de Kotlin, que lee el «pagina» del intent ella misma
 }
 
 void detenerServicio()

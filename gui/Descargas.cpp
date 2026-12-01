@@ -3,14 +3,11 @@
 #include "Plataforma.h"
 #include "Rutas.h"
 
-#include <QClipboard>
 #include <QDateTime>
 #include <QSaveFile>
-#include <QDesktopServices>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
-#include <QGuiApplication>
 #include <QRegularExpression>
 #include <QSettings>
 #include <QUrl>
@@ -307,20 +304,15 @@ void Descargas::limpiarAvisos()
     emit avisosCambio();
 }
 
-void Descargas::pegar()
+void Descargas::pegarTexto(const QString &textoPegado)
 {
-    const QString texto = QGuiApplication::clipboard()->text().trimmed();
+    const QString texto = textoPegado.trimmed();
     if (texto.isEmpty())
         return;
     if (!urls_.trimmed().isEmpty() && !urls_.endsWith(u'\n'))
         urls_ += u'\n';
     urls_ += texto;
     emit formularioCambio();
-}
-
-void Descargas::abrirYoutubeMusic()
-{
-    QDesktopServices::openUrl(QUrl(QStringLiteral("https://music.youtube.com")));
 }
 
 void Descargas::descargar()
@@ -669,15 +661,9 @@ void Descargas::finalizar()
         ponerEstado((musica() ? tr("Listo: %1 canciones descargadas.") : tr("Listo: %1 videos descargados.")).arg(listas), Exito);
 }
 
-bool Descargas::ver(int fila)
+QString Descargas::ruta(int fila) const
 {
-    const QString ruta = modeloDescargados.ruta(fila);
-    if (ruta.isEmpty())
-        return false;
-    if (QDesktopServices::openUrl(QUrl::fromLocalFile(ruta)))
-        return true;
-    ponerEstado(tr("No hay ninguna app para abrir ese archivo."), Error);
-    return false;
+    return modeloDescargados.ruta(fila);
 }
 
 bool Descargas::borrar(int fila)

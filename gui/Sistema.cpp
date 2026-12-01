@@ -1,10 +1,11 @@
 #include "Sistema.h"
 
 #include "Descargas.h"
+#include "Fallas.h"
 #include "Plataforma.h"
 #include "Respaldo.h"
 
-#include <QGuiApplication>
+#include <QCoreApplication>
 
 Sistema::Sistema(Descargas *videos, Descargas *musica, Respaldo *respaldo, QObject *parent)
     : QObject(parent), videos(videos), musica(musica), respaldo(respaldo), pagina(Plataforma::paginaPedida())
@@ -33,21 +34,27 @@ Sistema::Sistema(Descargas *videos, Descargas *musica, Respaldo *respaldo, QObje
     connect(respaldo, &Respaldo::progresoCambio, this, cambioProgreso);
     connect(respaldo, &Respaldo::estadoCambio, this, cambioProgreso);
 
-    connect(qApp, &QGuiApplication::applicationStateChanged, this, [this](Qt::ApplicationState estado) {
-        emit aLaVistaCambio();
-        if (estado != Qt::ApplicationActive)
-            return;
-        actualizarAcceso();     // al volver de Ajustes, el permiso puede haber cambiado
-        if (Plataforma::servicioVencido()) {
-            servicioActivo = false;
-            if (hayTarea())
-                emit avisar(tr("Android frenó la tarea en segundo plano (límite de horas por día). Mientras la app esté abierta, sigue."));
-        }
-        // Si Android no dejó empezar el servicio (la app estaba en segundo plano), se prueba de nuevo ahora
-        if (hayTarea() && !servicioActivo)
-            iniciarServicio();
-    });
     acceso = Plataforma::tieneAccesoArchivos();
+}
+
+void Sistema::ponerALaVista(bool aLaVista)
+{
+    if (aLaVista == aLaVista_)
+        return;
+    aLaVista_ = aLaVista;
+    emit aLaVistaCambio();
+    soporte::Fallas::instancia().marcarEnCurso(aLaVista);   // en segundo plano, que Android la cierre no es una falla
+    if (!aLaVista)
+        return;
+    actualizarAcceso();     // al volver de Ajustes, el permiso puede haber cambiado
+    if (Plataforma::servicioVencido()) {
+        servicioActivo = false;
+        if (hayTarea())
+            emit avisar(tr("Android frenó la tarea en segundo plano (límite de horas por día). Mientras la app esté abierta, sigue."));
+    }
+    // Si Android no dejó empezar el servicio (la app estaba en segundo plano), se prueba de nuevo ahora
+    if (hayTarea() && !servicioActivo)
+        iniciarServicio();
 }
 
 QString Sistema::version() const
@@ -57,7 +64,7 @@ QString Sistema::version() const
 
 bool Sistema::aLaVista() const
 {
-    return QGuiApplication::applicationState() == Qt::ApplicationActive;
+    return aLaVista_;
 }
 
 bool Sistema::hayTarea() const
@@ -145,7 +152,7 @@ void Sistema::mostrarProgreso()
 void Sistema::tareaTerminada(QObject *tarea)
 {
     QTimer::singleShot(0, this, [this, tarea] {
-        if (QGuiApplication::applicationState() == Qt::ApplicationActive)
+        if (aLaVista_)
             return;
         QString titulo, estado;
         int tipo = 0;    // 0 info (cancelada), 1 bien, 2 mal

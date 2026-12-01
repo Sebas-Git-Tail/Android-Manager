@@ -51,7 +51,6 @@ public:
 
     Q_INVOKABLE void activar();                       // crea la clave (si no está) y muestra la sección
     Q_INVOKABLE void desactivar();                    // borra la clave: hay que volver a autorizar otra
-    Q_INVOKABLE void copiarClave();
     Q_INVOKABLE void ejecutar(const QString &accion); // miniaturas-bodrio, descargas, indices-instituto
     Q_INVOKABLE void cancelar();
 

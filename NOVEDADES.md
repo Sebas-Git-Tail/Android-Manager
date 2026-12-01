@@ -3,6 +3,16 @@
 Lo que cambió en cada versión. La app lo muestra la primera vez que se abre una versión nueva y siempre desde
 «Novedades» en el menú. Los cambios marcados [Sebastián] solo aparecen en sus equipos.
 
+## 1.14.0
+- El teclado ahora anda como en cualquier app: se abre al primer toque, no se come ni repite letras, la
+  predicción y el autocorrector funcionan bien y la pantalla se acomoda sola para que se vea lo que escribís.
+  Las pantallas son nuevas por dentro, pero se ven y se usan igual que antes.
+- La app ocupa menos: el instalador baja de unos 68 MB a 57 MB.
+- [Sebastián] Híbrido: la interfaz es Kotlin con Jetpack Compose (android/src/…/*.kt) y la lógica en C++
+  sigue igual, sin ventana, en un servicio de Qt (ServicioQt, QAndroidService). Se hablan por un puente con
+  JSON (gui/Puente.cpp ↔ Puente.kt): propiedades, modelos y señales de cada objeto. Sin QML ni Qt Quick; R8
+  achica Compose en la versión final. Pegar, copiar la clave y abrir archivos los hace Kotlin.
+
 ## 1.13.0 (26/11/2026)
 - La app se cierra sola mucho menos: se arreglaron las causas de los cierres que llegaron en los informes
   (al pasar a segundo plano y al salir con algo en curso).
