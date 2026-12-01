@@ -3,7 +3,7 @@
 Lo que cambió en cada versión. La app lo muestra la primera vez que se abre una versión nueva y siempre desde
 «Novedades» en el menú. Los cambios marcados [Sebastián] solo aparecen en sus equipos.
 
-## 1.14.0
+## 1.14.0 (01/12/2026)
 - El teclado ahora anda como en cualquier app: se abre al primer toque, no se come ni repite letras, la
   predicción y el autocorrector funcionan bien y la pantalla se acomoda sola para que se vea lo que escribís.
   Las pantallas son nuevas por dentro, pero se ven y se usan igual que antes.
