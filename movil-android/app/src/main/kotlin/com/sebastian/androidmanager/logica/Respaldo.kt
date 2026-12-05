@@ -1,0 +1,541 @@
+// «Respaldo»: copia el almacenamiento interno al servidor con rsync, lo mismo que General/Android/Respaldo.sh en el
+// Manager de Linux. Como allá, lo que se borró del celular también se borra del respaldo (--delete). Cada celular
+// respalda en la carpeta de su dueño: Respaldos/<persona>/<celular>/. Los dos nombres quedan guardados.
+//
+// Desde la 1.13.0, lo que el respaldo borra o pisa en el servidor no se pierde: va a la carpeta hermana
+// <celular>.anteriores/<AAAA-MM-DD_HH-MM>/ y se borra a los 30 días (ver AnalisisRsync). Y se puede traer de vuelta al
+// celular (restaurar): todo, una carpeta, o lo que quedó en «anteriores» de una fecha. La restauración no borra nada del
+// celular ni pisa lo que allá sea más nuevo (--update).
+//
+// Propiedades: persona, celular, simular (el formulario), destino, ultimoRespaldo, disponible, ocupada, estado,
+// tipoEstado, progreso, archivo, avisos, cantidadAvisos, restaurando, listado, versiones.
+package com.sebastian.androidmanager.logica
+
+import com.sebastian.androidmanager.Recordatorio
+import com.sebastian.androidmanager.base.Ajustes
+import com.sebastian.androidmanager.base.Objeto
+import com.sebastian.androidmanager.base.Plataforma
+import com.sebastian.androidmanager.base.Proceso
+import com.sebastian.androidmanager.nucleo.AnalisisRsync
+import com.sebastian.androidmanager.nucleo.ResumenSimulacion
+import com.sebastian.comun.red.ConfigServidor
+import java.io.File
+import java.time.LocalDateTime
+
+class Respaldo(private val herramientas: Herramientas) : Objeto("Respaldo") {
+    companion object {
+        private const val DIAS_RECORDATORIO = 7
+        private const val ORIGEN = "/sdcard/"
+        const val INFO = 0
+        const val EXITO = 1
+        const val ERROR = 2
+
+        private val PERSONA_VALIDA = Regex("^[a-z0-9][a-z0-9._-]*$")
+        // Admite espacios y mayúsculas (Galaxy S22), pero no puede salirse de la carpeta de la persona
+        private val CELULAR_VALIDO = Regex("^[^/\\\\.\\p{Cc}][^/\\\\\\p{Cc}]*$")
+    }
+
+    private enum class Modo { Respaldar, Listar, Restaurar }
+
+    var alCambiarOcupada: (() -> Unit)? = null
+    var alCambiarProgreso: (() -> Unit)? = null
+
+    private val proceso = Proceso("rsync").apply { cortarEnRetorno = true }
+    private var simulando = false        // lo que se eligió al empezar (no cambia a mitad de camino)
+    private var contrasena = ""          // se guarda solo mientras se confirma y se busca el servidor
+    private var resumen = ResumenSimulacion()
+    private var errorConexion = ""
+    private val avisos = mutableListOf<String>()
+    private var sinDatos = false         // rsync no llegó a recibir nada del servidor
+    private var cancelado = false
+    private var modo = Modo.Respaldar
+    private var anterioresMovidos = 0    // archivos que en este respaldo pasaron a «anteriores»
+    private var versionNueva = ""        // la carpeta de «anteriores» de este respaldo
+    private val lineasListado = mutableListOf<String>()
+    private var opciones = AnalisisRsync.OpcionesRestauracion()
+    private var restaurarVersion = ""
+    private var restaurarCarpeta = ""
+    private var restaurados = 0
+
+    val ocupada get() = bool("ocupada")
+    val estado get() = texto("estado")
+    val tipoEstado get() = entero("tipoEstado")
+    val progreso get() = entero("progreso", -1)
+    val restaurando get() = bool("restaurando")
+
+    init {
+        this["persona"] = Ajustes.texto(Ajustes.RESPALDO_NOMBRE)
+        // Se propone el nombre del dispositivo, pero una vez guardado es fijo: si cambiara solo cuando alguien
+        // renombra el celular en Ajustes, el respaldo empezaría en otra carpeta
+        this["celular"] = Ajustes.texto(Ajustes.RESPALDO_CELULAR, Plataforma.nombreDispositivo())
+        this["simular"] = false
+        this["disponible"] = herramientas.respaldoDisponible()
+        this["ocupada"] = false
+        this["restaurando"] = false
+        this["estado"] = ""
+        this["tipoEstado"] = INFO
+        this["progreso"] = -1
+        this["archivo"] = ""
+        this["listado"] = false
+        this["versiones"] = emptyList<Map<String, Any?>>()
+        publicarAvisos()
+        publicarNombres()
+        publicarUltimo()
+
+        proceso.alRenglon = { procesarLinea(it.trim()) }
+        proceso.alTerminar = { codigo, porSenal -> terminoProceso(codigo, porSenal) }
+        proceso.alFallarInicio = { error ->
+            ponerEstado("No se pudo ejecutar rsync: $error", ERROR)
+            ponerProgreso(-1, "")
+            ponerTrabajando(false)
+        }
+    }
+
+    override fun alEscribir(clave: String, valor: Any?) {
+        when (clave) {
+            "persona", "celular" -> {
+                guardarNombres()
+                publicarNombres()
+            }
+        }
+    }
+
+    // El nombre es una carpeta del servidor: nada de barras ni «..», que la sacarían de Respaldos
+    private fun persona(): String {
+        val nombre = texto("persona").trim().lowercase()    // las carpetas van en minúsculas
+        return if (PERSONA_VALIDA.matches(nombre)) nombre else ""
+    }
+
+    private fun celular(): String {
+        val nombre = texto("celular").trim()
+        // «….anteriores» es el nombre de las carpetas de versiones viejas: la limpieza de 30 días borraría lo de adentro
+        // de un respaldo que se llamara así
+        if (nombre.endsWith(".anteriores")) return ""
+        return if (CELULAR_VALIDO.matches(nombre)) nombre else ""
+    }
+
+    private fun carpetaPersona() = ConfigServidor.carpetaRespaldos + persona() + "/"
+    private fun rutaEnServidor() = carpetaPersona() + celular() + "/"
+
+    private fun publicarNombres() {
+        this["destino"] = if (persona().isEmpty() || celular().isEmpty()) "" else rutaEnServidor()
+    }
+
+    // Se guardan apenas se escriben, para que sigan ahí al volver a abrir la app. Haberlos escrito no confirma el
+    // destino: eso se pregunta antes de la primera copia real.
+    private fun guardarNombres() {
+        if (persona().isEmpty()) Ajustes.quitar(Ajustes.RESPALDO_NOMBRE) else Ajustes.poner(Ajustes.RESPALDO_NOMBRE, persona())
+        if (celular().isEmpty()) Ajustes.quitar(Ajustes.RESPALDO_CELULAR) else Ajustes.poner(Ajustes.RESPALDO_CELULAR, celular())
+    }
+
+    /** Al cerrar la app: corta lo que haya sin esperar. */
+    fun cortarAlSalir() {
+        cancelar()
+        proceso.matar()
+    }
+
+    private fun ponerTrabajando(valor: Boolean) {
+        if (ocupada == valor && restaurando == (valor && modo == Modo.Restaurar)) return
+        this["ocupada"] = valor
+        this["restaurando"] = valor && modo == Modo.Restaurar
+        alCambiarOcupada?.invoke()
+    }
+
+    private fun ponerEstado(texto: String, tipo: Int = INFO) {
+        this["estado"] = texto
+        this["tipoEstado"] = tipo
+        alCambiarProgreso?.invoke()
+    }
+
+    private fun ponerProgreso(progreso: Int, archivo: String) {
+        this["progreso"] = progreso
+        this["archivo"] = archivo
+        alCambiarProgreso?.invoke()
+    }
+
+    private fun publicarAvisos() {
+        this["avisos"] = avisos.joinToString("\n")
+        this["cantidadAvisos"] = avisos.size
+    }
+
+    private fun anotar(texto: String) {
+        avisos += texto
+        publicarAvisos()
+    }
+
+    fun limpiarAvisos() {
+        avisos.clear()
+        publicarAvisos()
+    }
+
+    // Lo que hace falta para cualquier conexión: los nombres de la carpeta y la contraseña
+    private fun revisarNombres(contrasenaEscrita: String): Boolean {
+        if (ocupada) return false
+        if (!herramientas.respaldoDisponible()) {
+            ponerEstado("Esta versión de la app no incluye rsync ni el cliente SSH.", ERROR)
+            return false
+        }
+        if (persona().isEmpty()) {
+            ponerEstado("Escribí de quién es el celular: una palabra, con letras, números, punto o guion.", ERROR)
+            emitir("enfocar", "persona")
+            return false
+        }
+        if (celular().isEmpty()) {
+            ponerEstado("Escribí un nombre para el celular, sin barras, sin empezar con un punto ni terminar en «.anteriores».", ERROR)
+            emitir("enfocar", "celular")
+            return false
+        }
+        if (contrasenaEscrita.isEmpty()) {
+            ponerEstado("Escribí la contraseña SSH del servidor.", ERROR)
+            emitir("enfocar", "contrasena")
+            return false
+        }
+        return true
+    }
+
+    fun empezar(contrasenaEscrita: String) {
+        if (!revisarNombres(contrasenaEscrita)) return
+        // Con --delete, un origen que se ve vacío borraría todo el respaldo del servidor
+        if (!Plataforma.tieneAccesoArchivos() || File(ORIGEN).list().isNullOrEmpty()) {
+            ponerEstado("La app no puede leer el almacenamiento: falta dar acceso a los archivos (botón en la portada).", ERROR)
+            return
+        }
+        ponerEstado("")
+        modo = Modo.Respaldar
+        contrasena = contrasenaEscrita
+        simulando = bool("simular")
+        // Una simulación no toca nada: ni pregunta ni guarda el destino
+        if (!simulando && Ajustes.texto(Ajustes.RESPALDO_DESTINO_CONFIRMADO) != rutaEnServidor()) {
+            // Por --delete, respaldar en la carpeta equivocada borraría lo que haya allí: se pregunta cada vez que el
+            // destino cambia (la primera vez incluida). Respuesta: confirmarDestino()
+            emitir("pedirConfirmacion", rutaEnServidor())
+            return
+        }
+        continuar()
+    }
+
+    fun confirmarDestino(aceptado: Boolean) {
+        if (ocupada || contrasena.isEmpty() || modo != Modo.Respaldar) return
+        if (!aceptado) {
+            contrasena = ""
+            return
+        }
+        Ajustes.poner(Ajustes.RESPALDO_DESTINO_CONFIRMADO, rutaEnServidor())
+        continuar()
+    }
+
+    private fun continuar() {
+        emitir("contrasenaUsada")    // no queda escrita en la página
+        cancelado = false
+        errorConexion = ""
+        sinDatos = false
+        anterioresMovidos = 0
+        restaurados = 0
+        lineasListado.clear()
+        resumen = ResumenSimulacion()
+        avisos.clear()
+        publicarAvisos()
+        ponerProgreso(0, "")
+        ponerEstado("Buscando el servidor…")
+        ponerTrabajando(true)
+        BuscarServidor.probar(ConfigServidor.ipsSsh(), { cancelado }) { servidor ->
+            if (servidor == null || cancelado) {
+                ponerEstado(if (cancelado) textoCancelado() else "No se encontró el servidor (ni en la red de casa ni por Tailscale).",
+                    if (cancelado) INFO else ERROR)
+                contrasena = ""
+                ponerProgreso(-1, "")
+                ponerTrabajando(false)
+            } else {
+                copiar(servidor)
+            }
+        }
+    }
+
+    private fun copiar(servidor: String) {
+        BuscarServidor.escribirHuellas(herramientas.datos)
+        if (servidor != ConfigServidor.ipsSsh().first())
+            anotar("Conectando por Tailscale ($servidor).")
+        val argumentos = when (modo) {
+            Modo.Respaldar -> {
+                anotar("$ORIGEN → $servidor:${rutaEnServidor()}")
+                ponerEstado(if (simulando) "Simulando el respaldo (no cambia nada)…" else "Respaldando…")
+                argumentosRespaldo(servidor)
+            }
+            Modo.Listar -> {
+                ponerProgreso(-1, "")
+                ponerEstado("Buscando los respaldos en el servidor…")
+                argumentosListado(servidor)
+            }
+            Modo.Restaurar -> {
+                ponerEstado("Restaurando…")
+                argumentosRestauracion(servidor)
+            }
+        }
+        // dbclient toma la contraseña de esta variable: no aparece en la lista de procesos
+        val variables = herramientas.ambiente() + ("DROPBEAR_PASSWORD" to contrasena)
+        contrasena = ""
+        proceso.iniciar(herramientas.rsync(), argumentos, variables)
+    }
+
+    private fun argumentosRespaldo(servidor: String): List<String> {
+        val ahora = LocalDateTime.now()    // la misma hora para la carpeta y el aviso
+        versionNueva = AnalisisRsync.nombreVersion(ahora)
+        val argumentos = mutableListOf(
+            "-ah", "--info=progress2,name1,backup1",
+            // sin esto, rsync escribe las tildes de los nombres como \#303\#261
+            "-8",
+            // Sin -y: dbclient solo acepta al servidor si su huella está en known_hosts, y ese archivo lo escribe
+            // escribirHuellas() con las huellas que trae la app (nunca se acepta otro equipo)
+            "-e", herramientas.dbclient(),
+            // la ruta puede tener espacios (el nombre del celular)
+            "--protect-args",
+            // la carpeta de la persona puede no existir todavía
+            "--mkpath",
+            "--exclude", "Android/obb",
+            "--exclude", "Android/data",
+            "--delete",
+            // Lo que --delete borra o la copia pisa va a <celular>.anteriores/<fecha>/ (fuera del respaldo, así --delete
+            // no lo toca)
+            "--backup", AnalisisRsync.argumentoBackupDir(celular(), ahora),
+        )
+        // Y las versiones de más de 30 días se borran antes de empezar (en la misma conexión)
+        val limpieza = AnalisisRsync.rsyncPathConLimpieza(carpetaPersona())
+        if (limpieza.isNotEmpty() && !simulando) argumentos += "--rsync-path=$limpieza"
+        if (simulando) argumentos += listOf("--dry-run", "--itemize-changes", "--stats", "--info=del1")
+        argumentos += listOf(ORIGEN, "${ConfigServidor.usuario}@$servidor:${rutaEnServidor()}")
+        return argumentos
+    }
+
+    // Solo las carpetas de primer nivel del respaldo y de cada versión de «anteriores» (no los archivos)
+    private fun argumentosListado(servidor: String) =
+        listOf("--list-only", "-r", "-8", "-e", herramientas.dbclient(), "--protect-args") +
+            AnalisisRsync.filtrosListado(celular()) + "${ConfigServidor.usuario}@$servidor:${carpetaPersona()}"
+
+    // Del servidor al celular, sin --delete: no se borra nada del celular, y --update no pisa lo que acá sea más nuevo.
+    // Sin -a: en /sdcard no se pueden poner dueños ni permisos (daría «algunos archivos fallaron»)
+    private fun argumentosRestauracion(servidor: String): List<String> {
+        var origen = if (restaurarVersion.isEmpty()) rutaEnServidor()
+                     else carpetaPersona() + AnalisisRsync.carpetaAnteriores(celular()) + "/" + restaurarVersion + "/"
+        var destino = ORIGEN
+        if (restaurarCarpeta.isNotEmpty()) {
+            origen += "$restaurarCarpeta/"
+            destino += "$restaurarCarpeta/"
+        }
+        return listOf("-rth", "--update", "--info=progress2,name1", "-8", "-e", herramientas.dbclient(), "--protect-args",
+            "--exclude", "Android/obb", "--exclude", "Android/data", "${ConfigServidor.usuario}@$servidor:$origen", destino)
+    }
+
+    /** Restaurar, paso 1: qué hay en el servidor (cada vez con la contraseña, como el respaldo). */
+    fun listar(contrasenaEscrita: String) {
+        if (!revisarNombres(contrasenaEscrita)) return
+        modo = Modo.Listar
+        opciones = AnalisisRsync.OpcionesRestauracion()
+        publicarRestauracion()
+        contrasena = contrasenaEscrita
+        simulando = false
+        continuar()
+    }
+
+    private fun publicarRestauracion() {
+        this["listado"] = opciones.hayRespaldo
+        // [{nombre, texto}], la más nueva primero
+        this["versiones"] = opciones.versiones.map { mapOf("nombre" to it, "texto" to AnalisisRsync.textoVersion(it)) }
+    }
+
+    /** Las carpetas del respaldo actual (version "") o de una versión de «anteriores». */
+    fun carpetas(version: String): List<String> =
+        if (version.isEmpty()) opciones.carpetasActual else opciones.carpetasVersion[version] ?: emptyList()
+
+    fun descripcionRestauracion(version: String, carpeta: String): String {
+        val desde = if (version.isEmpty()) "del respaldo de «${celular()}»"
+                    else "de lo que el respaldo del ${AnalisisRsync.textoVersion(version)} sacó o reemplazó (en «anteriores»)"
+        val que = if (carpeta.isEmpty()) "Todo lo que hay" else "La carpeta «$carpeta»"
+        return "$que $desde vuelve al celular (${ORIGEN + carpeta})."
+    }
+
+    fun restaurar(contrasenaEscrita: String, version: String, carpeta: String) {
+        if (!revisarNombres(contrasenaEscrita)) return
+        // Solo lo que se vio en el servidor (y nada que se salga de la carpeta)
+        if (!opciones.hayRespaldo || (version.isNotEmpty() && version !in opciones.versiones) ||
+            (carpeta.isNotEmpty() && carpeta !in carpetas(version)) || '/' in carpeta || carpeta == ".." || carpeta == ".") {
+            ponerEstado("Primero tocá «Ver qué hay en el servidor».", ERROR)
+            return
+        }
+        if (!Plataforma.tieneAccesoArchivos()) {
+            ponerEstado("La app no puede escribir en el almacenamiento: falta dar acceso a los archivos (botón en la portada).", ERROR)
+            return
+        }
+        if (carpeta.isNotEmpty()) File(ORIGEN + carpeta).mkdirs()
+        modo = Modo.Restaurar
+        restaurarVersion = version
+        restaurarCarpeta = carpeta
+        contrasena = contrasenaEscrita
+        simulando = false
+        continuar()
+    }
+
+    private fun textoCancelado() = when (modo) {
+        Modo.Listar -> "Búsqueda cancelada."
+        Modo.Restaurar -> "Restauración cancelada (lo que ya llegó al celular queda)."
+        Modo.Respaldar -> "Respaldo cancelado."
+    }
+
+    fun cancelar() {
+        if (!ocupada) return
+        cancelado = true
+        ponerEstado("Cancelando…")
+        proceso.terminar()
+    }
+
+    private fun procesarLinea(linea: String) {
+        if (linea.isEmpty()) return
+        if (simulando && resumen.procesar(linea)) return
+        val porcentaje = AnalisisRsync.porcentaje(linea)   // «2.00MB  99%  2.00GB/s ...»
+        val dbclient = herramientas.dbclient()
+        when {
+            porcentaje >= 0 -> ponerProgreso(porcentaje, texto("archivo"))
+            linea.startsWith(dbclient) -> {
+                // dbclient empieza sus mensajes con su ruta, que es larguísima
+                val mensaje = linea.substring(minOf(linea.length, dbclient.length + 1)).trim()
+                if (mensaje.isNotEmpty()) {
+                    errorConexion = mensaje
+                    anotar(mensaje)
+                }
+            }
+            linea.startsWith("IO error") -> anotar(linea)
+            linea.startsWith("rsync") -> {
+                if ("(0 bytes received so far)" in linea) sinDatos = true
+                anotar(linea)
+            }
+            modo == Modo.Listar -> lineasListado += linea
+            AnalisisRsync.esPasoAAnteriores(linea) -> anterioresMovidos++
+            simulando -> {}     // el resto son las estadísticas de rsync, que no son nombres de archivo
+            !AnalisisRsync.esEncabezado(linea) && !linea.startsWith("(new) backup_dir") && !linea.startsWith("created ") &&
+                !linea.startsWith("deleting ") -> {
+                if (modo == Modo.Restaurar && !linea.endsWith('/')) restaurados++
+                ponerProgreso(progreso, linea)    // la página lo recorta por el medio
+            }
+        }
+    }
+
+    private fun terminoProceso(codigo: Int, porSenal: Boolean) {
+        val eraRestauracion = modo == Modo.Restaurar
+        ponerTrabajando(false)
+        this["archivo"] = ""
+
+        // Tras varias contraseñas malas OpenSSH corta con «Disconnect received», antes de que llegue ningún dato de
+        // rsync. Si corta en medio de la copia, en cambio, no es por la contraseña.
+        val huellaDistinta = "Host key verification" in errorConexion || errorConexion.contains("host key", ignoreCase = true)
+        val contrasenaMala = errorConexion.contains("auth", ignoreCase = true) || errorConexion.contains("password", ignoreCase = true) ||
+            (sinDatos && "Disconnect received" in errorConexion)
+        // «No such file or directory» al entrar a la carpeta de la persona: todavía no respaldó nunca
+        val sinCarpeta = modo == Modo.Listar && codigo == 23 && "change_dir" in avisos.joinToString("\n")
+        when {
+            cancelado || porSenal -> {
+                ponerProgreso(-1, "")
+                ponerEstado(textoCancelado())
+            }
+            modo == Modo.Listar && (codigo == 0 || sinCarpeta) -> terminoListado()
+            eraRestauracion && (codigo == 0 || codigo == 23 || codigo == 24) -> {
+                ponerProgreso(100, "")
+                Plataforma.avisarArchivoNuevo(ORIGEN + restaurarCarpeta)   // que la galería vuelva a mirar
+                if (codigo == 0)
+                    ponerEstado("Restauración completada: $restaurados archivo(s) traído(s) al celular.", EXITO)
+                else
+                    ponerEstado("Terminó, pero algunos archivos no se pudieron traer (ver los avisos).", ERROR)
+            }
+            modo == Modo.Respaldar && codigo == 0 -> {
+                if (!simulando) anotarRespaldoHecho()
+                ponerProgreso(100, "")
+                ponerEstado(if (simulando) "Simulación completada: no se cambió nada." else "Respaldo completado.", EXITO)
+                if (simulando) mostrarResumen() else anotarAnteriores()
+            }
+            modo == Modo.Respaldar && (codigo == 23 || codigo == 24) -> {
+                if (!simulando) {
+                    anotarRespaldoHecho()
+                    anotarAnteriores()
+                }
+                // Archivos que no se pudieron leer o que desaparecieron durante la copia
+                ponerProgreso(100, "")
+                ponerEstado(if (simulando) "Simulación completada, pero algunos archivos no se podrían copiar (ver los avisos)."
+                            else "Terminó, pero algunos archivos no se pudieron copiar (ver los avisos).", ERROR)
+                if (simulando) mostrarResumen()
+            }
+            huellaDistinta -> {
+                ponerProgreso(-1, "")
+                ponerEstado("Del otro lado contestó un equipo que no es el servidor (la huella no coincide). No se mandó la " +
+                    "contraseña. Si el servidor se reinstaló, hace falta una versión nueva del programa.", ERROR)
+            }
+            contrasenaMala -> {
+                ponerProgreso(-1, "")
+                ponerEstado("Contraseña incorrecta, volvé a escribirla.", ERROR)
+                emitir("enfocar", "contrasena")
+            }
+            else -> {
+                ponerProgreso(-1, "")
+                ponerEstado("rsync terminó con errores (código $codigo). Revisá la conexión con el servidor y volvé a intentarlo.", ERROR)
+            }
+        }
+    }
+
+    // Cuántos archivos pasaron a «anteriores» en este respaldo (los que se borraron o cambiaron en el celular)
+    private fun anotarAnteriores() {
+        anotar("")
+        if (anterioresMovidos == 0) {
+            anotar("No se borró ni se reemplazó nada del respaldo.")
+            return
+        }
+        anotar("$anterioresMovidos archivo(s) que estaban en el respaldo y se borraron o cambiaron en el celular quedaron en " +
+            "«anteriores» (${AnalisisRsync.carpetaAnteriores(celular())}/$versionNueva) por 30 días.")
+    }
+
+    private fun terminoListado() {
+        opciones = AnalisisRsync.opcionesRestauracion(lineasListado, celular())
+        lineasListado.clear()
+        ponerProgreso(-1, "")
+        limpiarAvisos()
+        if (!opciones.hayRespaldo) ponerEstado("Todavía no hay un respaldo de «${celular()}» en el servidor.", ERROR)
+        else ponerEstado("Elegí qué traer al celular.", EXITO)
+        publicarRestauracion()
+    }
+
+    private fun mostrarResumen() {
+        anotar("")
+        anotar("Se copiarían ${resumen.archivosACopiar} archivo(s)" + (if (resumen.tamanoACopiar.isEmpty()) "" else " (${resumen.tamanoACopiar})."))
+        if (resumen.borradosOmitidos) {
+            // Con errores de lectura, rsync no borra nada: la lista de abajo no sería la de una copia sin errores
+            anotar("No se sabe qué se borraría: por los errores de lectura, rsync no evaluó los borrados.")
+        } else if (resumen.archivosABorrar == 0) {
+            anotar("No se borraría ningún archivo del respaldo.")
+        } else {
+            anotar("Se borrarían ${resumen.archivosABorrar} archivo(s) del respaldo:")
+            for (ruta in resumen.primerosABorrar) anotar("  $ruta")
+            if (resumen.archivosABorrar > resumen.primerosABorrar.size)
+                anotar("  …y ${resumen.archivosABorrar - resumen.primerosABorrar.size} más.")
+        }
+    }
+
+    // Después de un respaldo (completo o con algunos archivos que no se pudieron leer): se guarda la fecha y se programa
+    // el recordatorio para dentro de DIAS_RECORDATORIO días
+    private fun anotarRespaldoHecho() {
+        val ahora = System.currentTimeMillis()
+        Ajustes.poner(Ajustes.RESPALDO_ULTIMO, ahora)
+        Recordatorio.programar(Plataforma.contexto, ahora, DIAS_RECORDATORIO)
+        publicarUltimo()
+    }
+
+    /** «Último respaldo: hace 3 días» (o nunca). Se vuelve a calcular al abrir la página. */
+    fun publicarUltimo() {
+        val ultimo = Ajustes.numero(Ajustes.RESPALDO_ULTIMO)
+        this["ultimoRespaldo"] = if (ultimo <= 0) "Todavía no hiciste ningún respaldo desde esta app." else {
+            // Como QDateTime::daysTo: días de calendario, no de 24 horas
+            val zona = java.time.ZoneId.systemDefault()
+            val dia = java.time.Instant.ofEpochMilli(ultimo).atZone(zona).toLocalDate()
+            when (val dias = java.time.temporal.ChronoUnit.DAYS.between(dia, java.time.LocalDate.now(zona))) {
+                0L -> "Último respaldo: hoy."
+                1L -> "Último respaldo: ayer."
+                else -> "Último respaldo: hace $dias días."
+            }
+        }
+    }
+}

@@ -1,0 +1,262 @@
+// Pruebas de lo que la app lee y arma sin Android (lo mismo que tests/tst_analisis.cpp de la versión C++): salida de
+// rsync (respaldo, versiones, restaurar), respuestas del servidor de descargas, Minecraft, historial de descargas, y
+// además los ajustes que dejó la versión Qt (QSettings) y la elección de pistas de yt-dlp.
+package com.sebastian.androidmanager
+
+import com.sebastian.androidmanager.nucleo.AjustesIni
+import com.sebastian.androidmanager.nucleo.AnalisisMinecraft
+import com.sebastian.androidmanager.nucleo.AnalisisRsync
+import com.sebastian.androidmanager.nucleo.Eleccion
+import com.sebastian.androidmanager.nucleo.HistorialDescargas
+import com.sebastian.androidmanager.nucleo.OfertaVideo
+import com.sebastian.androidmanager.nucleo.TrabajoServidor
+import com.sebastian.androidmanager.nucleo.argumentosEleccion
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.time.LocalDate
+import java.time.LocalDateTime
+import java.time.ZoneId
+import java.util.Base64
+
+class NucleoTest {
+    // ── rsync ──
+    @Test fun porcentaje() {
+        assertEquals(99, AnalisisRsync.porcentaje("2.00MB  99%  2.00GB/s 0:00:01 (xfr#1, to-chk=0/3)"))
+        assertEquals(100, AnalisisRsync.porcentaje("13B 100%   8,00KB/s    0:00:00"))
+        assertEquals(-1, AnalisisRsync.porcentaje("99% seguro.txt"))      // un archivo, no el avance
+        assertEquals(-1, AnalisisRsync.porcentaje("DCIM/foto 50% .jpg"))
+        assertEquals(-1, AnalisisRsync.porcentaje(""))
+    }
+
+    @Test fun lineas() {
+        assertTrue(AnalisisRsync.esPasoAAnteriores("backed up DCIM/a.jpg to ../Galaxy S22.anteriores/2026-11-26_11-00/DCIM/a.jpg"))
+        assertFalse(AnalisisRsync.esPasoAAnteriores("DCIM/backed up.jpg"))
+        assertTrue(AnalisisRsync.esEncabezado("sending incremental file list"))
+        assertTrue(AnalisisRsync.esEncabezado("receiving incremental file list"))
+        assertTrue(AnalisisRsync.esEncabezado("sent 1,234 bytes  received 56 bytes"))
+        assertTrue(AnalisisRsync.esEncabezado("./"))
+        assertFalse(AnalisisRsync.esEncabezado("DCIM/a.jpg"))
+    }
+
+    @Test fun versiones() {
+        val cuando = LocalDateTime.of(2026, 11, 26, 9, 5, 33)
+        assertEquals("2026-11-26_09-05", AnalisisRsync.nombreVersion(cuando))
+        assertTrue(AnalisisRsync.esNombreVersion("2026-11-26_09-05"))
+        assertFalse(AnalisisRsync.esNombreVersion("2026-11-26"))
+        assertFalse(AnalisisRsync.esNombreVersion("../2026-11-26_09-05"))
+        assertEquals("26/11/2026 09:05", AnalisisRsync.textoVersion("2026-11-26_09-05"))
+        assertEquals("", AnalisisRsync.textoVersion("cualquiera"))
+        assertEquals("Galaxy S22.anteriores", AnalisisRsync.carpetaAnteriores("Galaxy S22"))
+        // Relativo a la carpeta del respaldo: queda al lado, fuera de lo que limpia --delete
+        assertEquals("--backup-dir=../Galaxy S22.anteriores/2026-11-26_09-05", AnalisisRsync.argumentoBackupDir("Galaxy S22", cuando))
+    }
+
+    @Test fun limpiezaDeVersiones() {
+        val r = AnalisisRsync.rsyncPathConLimpieza("/home/sebastian/Respaldos/juan/")
+        assertTrue(r.startsWith("find '/home/sebastian/Respaldos/juan' -mindepth 2 -maxdepth 2 -type d"))
+        assertTrue("-path '*.anteriores/*'" in r)
+        assertTrue("-mtime +30" in r)
+        assertTrue(r.endsWith("; rsync"))
+        // Nada que el shell pueda interpretar: sin limpieza (el respaldo se hace igual)
+        assertEquals("", AnalisisRsync.rsyncPathConLimpieza("/home/x/Respaldos/ju'an/"))
+        assertEquals("", AnalisisRsync.rsyncPathConLimpieza("/home/x/Respaldos/\$(rm)/"))
+        assertEquals("", AnalisisRsync.rsyncPathConLimpieza("/home/x/../"))
+        assertEquals("", AnalisisRsync.rsyncPathConLimpieza("Respaldos/juan/"))
+        assertEquals("", AnalisisRsync.rsyncPathConLimpieza("/home/x/Respaldos/juan/", 0))
+    }
+
+    @Test fun filtros() {
+        assertEquals("Cel \\[2]\\*\\?", AnalisisRsync.escaparPatron("Cel [2]*?"))
+        val f = AnalisisRsync.filtrosListado("Galaxy S22")
+        assertEquals("--include=/Galaxy S22/", f.first())
+        assertTrue("--include=/Galaxy S22.anteriores/*/*/" in f)
+        assertEquals("--exclude=*", f.last())
+    }
+
+    @Test fun listado() {
+        // Lo que devolvió rsync --list-only en la prueba real (rsync 3.5.2)
+        val lineas = listOf(
+            "drwxr-xr-x             62 2026/11/26 22:51:05 .",
+            "drwxr-xr-x             32 2026/11/26 22:51:19 Galaxy S22.anteriores",
+            "drwxr-xr-x             38 2026/11/26 22:51:05 Galaxy S22.anteriores/2026-11-26_11-00",
+            "drwxr-xr-x             10 2026/11/26 22:51:05 Galaxy S22.anteriores/2026-11-26_11-00/DCIM",
+            "drwxr-xr-x          4,096 2026/11/27 08:00:00 Galaxy S22.anteriores/2026-11-27_08-00",
+            "drwxr-xr-x          4.096 2026/11/27 08:00:00 Galaxy S22.anteriores/no-es-version",
+            "drwxr-xr-x             22 2026/11/26 22:51:05 Galaxy S22",
+            "drwxr-xr-x             20 2026/11/26 22:51:19 Galaxy S22/DCIM",
+            "drwxr-xr-x             12 2026/11/26 22:51:05 Galaxy S22/Música",
+            "drwxr-xr-x             12 2026/11/26 22:51:05 Galaxy S22/Con espacios y ñ",
+            "-rw-r--r--              5 2026/11/26 22:51:05 Galaxy S22/suelto.txt",
+            "drwxr-xr-x             12 2026/11/26 22:51:05 Otro celular/DCIM",
+            "rsync: algo raro",
+        )
+        val e = AnalisisRsync.entradaListado(lineas[9])
+        assertNotNull(e)
+        assertTrue(e!!.carpeta)
+        assertEquals("Galaxy S22/Con espacios y ñ", e.ruta)
+        assertNull(AnalisisRsync.entradaListado("rsync: algo raro"))
+
+        val o = AnalisisRsync.opcionesRestauracion(lineas, "Galaxy S22")
+        assertTrue(o.hayRespaldo)
+        assertEquals(listOf("Con espacios y ñ", "DCIM", "Música"), o.carpetasActual)
+        assertEquals(listOf("2026-11-27_08-00", "2026-11-26_11-00"), o.versiones)
+        assertEquals(listOf("DCIM"), o.carpetasVersion["2026-11-26_11-00"])
+        assertTrue(o.carpetasVersion["2026-11-27_08-00"].orEmpty().isEmpty())
+
+        assertFalse(AnalisisRsync.opcionesRestauracion(lineas, "Nada").hayRespaldo)
+    }
+
+    // ── Servidor de descargas ──
+    @Test fun estadoRemoto() {
+        val json = """{"estado": "descargando", "actual": "Video.mkv", "item": "2 de 3", "porcentaje": 40,
+            "urls": [{"url": "u1", "estado": "listo"}, {"url": "u2", "estado": "error", "error": "Privado"},
+                     {"url": "u3", "estado": "parcial", "error": "Uno falló"}, {"url": "u4", "estado": "descargando"}],
+            "carpetas": [{"nombre": "Canal", "archivos": [{"nombre": "Video.mkv", "tamano": 1234, "miniatura": true},
+                                                          {"nombre": "", "tamano": 1}]},
+                         {"nombre": "Otro", "archivos": [{"nombre": "b.opus", "tamano": 5.0}]}]}"""
+        val e = TrabajoServidor.leer(JSONObject(json))
+        assertEquals("descargando", e.estado)
+        assertEquals("Video.mkv", e.actual)
+        assertEquals("2 de 3", e.item)
+        assertEquals(40, e.porcentaje)
+        assertEquals(3, e.hechasUrls)
+        assertEquals(1, e.sinTerminar)
+        assertEquals(2, e.fallidas.size)
+        assertEquals("u2", e.fallidas[0].url)
+        assertEquals("Privado", e.fallidas[0].error)
+        assertEquals(2, e.archivos.size)     // el de nombre vacío no cuenta
+        assertEquals("Canal", e.archivos[0].carpeta)
+        assertEquals(1234L, e.archivos[0].tamano)
+        assertTrue(e.archivos[0].miniatura)
+        assertFalse(e.archivos[1].miniatura)
+
+        val vacio = TrabajoServidor.leer(JSONObject())
+        assertTrue(vacio.estado.isEmpty())
+        assertEquals(0, vacio.hechasUrls)
+        assertTrue(vacio.archivos.isEmpty())
+    }
+
+    @Test fun terminadoYNombres() {
+        for (e in listOf("listo", "error", "cancelado", "perdido")) assertTrue(TrabajoServidor.terminado(e))
+        assertFalse(TrabajoServidor.terminado("en cola"))
+        assertFalse(TrabajoServidor.terminado("descargando"))
+        assertEquals("¿Qué_ «Hola»_ a_b_c_.mkv", TrabajoServidor.nombreSeguro("¿Qué? «Hola»: a/b|c*.mkv"))
+        assertEquals("_", TrabajoServidor.nombreSeguro(".."))
+        assertEquals("_", TrabajoServidor.nombreSeguro("  "))
+    }
+
+    // ── Minecraft ──
+    @Test fun minecraftServidor() {
+        val hoy = LocalDate.of(2026, 11, 26)
+        val s = AnalisisMinecraft.servidor("ENCENDIDO\tAmigos/26.1.2/SMP-1\tfabric\t26.1.2\t1.2 GB\t2026-11-26\t4\tfabric.jar", hoy)
+        assertNotNull(s)
+        assertEquals("SMP-1", s!!["titulo"])
+        assertEquals("Amigos", s["grupo"])
+        assertEquals("Fabric", s["tipo"])
+        assertEquals("hoy", s["ultimo"])
+        assertEquals(true, s["encendido"])
+        val viejo = AnalisisMinecraft.servidor("APAGADO\tSuelto\t\t1.21\t3 GB\t2026-01-02\t2\tpaper.jar", hoy)
+        assertNotNull(viejo)
+        assertEquals("Paper", viejo!!["tipo"])     // sin tipo: los viejos
+        assertEquals("", viejo["grupo"])
+        assertEquals("02/01/2026", viejo["ultimo"])
+        assertEquals(false, viejo["encendido"])
+        assertNull(AnalisisMinecraft.servidor("ENCENDIDO\tincompleto"))
+    }
+
+    @Test fun minecraftJugadoresYPlugins() {
+        var j = AnalisisMinecraft.jugadores("0\t20\t")
+        assertEquals(0 to "Nadie conectado (entran hasta 20).", j)
+        j = AnalisisMinecraft.jugadores("3\t20\tAna,Beto")
+        assertEquals(3 to "Conectados (3 de 20): Ana, Beto y 1 más", j)
+        assertNull(AnalisisMinecraft.jugadores("3\t20"))
+
+        val p = AnalisisMinecraft.plugin("EssentialsX.jar\tEssentialsX\t2.20\t2.21\tNUEVA\textra")
+        assertNotNull(p)
+        assertEquals("NUEVA", p!!["estado"])
+        assertEquals("2.21", p["nueva"])
+        assertNull(AnalisisMinecraft.plugin("a\tb"))
+    }
+
+    @Test fun minecraftPedidos() {
+        val pedido = AnalisisMinecraft.pedido(listOf("comando", "26.1.2 Claudia", "say «hola» 'che'"))
+        assertTrue(pedido.startsWith("minecraft "))
+        assertEquals("comando\n26.1.2 Claudia\nsay «hola» 'che'", String(Base64.getDecoder().decode(pedido.substring(10)), Charsets.UTF_8))
+        assertEquals("comando", AnalisisMinecraft.accionDe(pedido))
+        assertEquals("pc-prender", AnalisisMinecraft.accionDe("pc-prender"))
+        assertEquals("LINEA" to "hola mundo", AnalisisMinecraft.partir("LINEA hola mundo"))
+        assertEquals("LATIDO" to "", AnalisisMinecraft.partir("LATIDO"))
+        assertEquals("SMP-1 (Amigos)", AnalisisMinecraft.etiqueta("Amigos/26.1.2/SMP-1"))
+        assertEquals("Suelto", AnalisisMinecraft.etiqueta("Suelto"))
+    }
+
+    // ── Historial de descargas ──
+    @Test fun historial() {
+        val h = HistorialDescargas.Historial(
+            entradas = listOf(
+                HistorialDescargas.Entrada("Video", "/sdcard/Movies/Yt-dlp/Canal/Video.mkv", "/datos/miniaturas-videos/1-1.jpg"),
+                HistorialDescargas.Entrada("Artista — Tema", "/sdcard/Music/Artista/Tema.opus"),
+            ),
+            fallidas = listOf("https://youtu.be/x"),
+            papelera = listOf("/sdcard/Music/Artista/.Otro.opus.borrando"),
+        )
+        assertEquals(h, HistorialDescargas.cargar(HistorialDescargas.guardar(h)))
+
+        // Lo roto o lo que no escondió la app se ignora (nunca borrar un archivo cualquiera)
+        val raro = HistorialDescargas.cargar(
+            """{"descargados": [{"nombre": "sin ruta"}, 3], "fallidas": ["  ", "u"], "papelera": ["/sdcard/DCIM/foto.jpg"]}""")
+        assertTrue(raro.entradas.isEmpty())
+        assertEquals(listOf("u"), raro.fallidas)
+        assertTrue(raro.papelera.isEmpty())
+        assertTrue(HistorialDescargas.cargar("no es json").entradas.isEmpty())
+
+        // Como mucho MAX_ENTRADAS
+        val muchos = HistorialDescargas.Historial(entradas = List(HistorialDescargas.MAX_ENTRADAS + 10) {
+            HistorialDescargas.Entrada("$it", "/a/$it")
+        })
+        assertEquals(HistorialDescargas.MAX_ENTRADAS, HistorialDescargas.cargar(HistorialDescargas.guardar(muchos)).entradas.size)
+
+        assertEquals("/sdcard/Movies/Canal/.Video 1.mkv.borrando", HistorialDescargas.rutaEscondida("/sdcard/Movies/Canal/Video 1.mkv"))
+    }
+
+    // ── Ajustes de la versión Qt (QSettings) ──
+    @Test fun ajustesQt() {
+        val ini = """
+            [General]
+            ytdlp\version=2026.11.20
+
+            [descargas]
+            servidor=true
+
+            [respaldo]
+            persona=juan
+            celular="Galaxy S22"
+            ultimo=@DateTime(\0\0\0\x10\0\0\0\0\0\0%\x8e\xbb\x2*f\xc2\0)
+        """.trimIndent()
+        val a = AjustesIni.leer(ini)
+        assertEquals("juan", a["respaldo/persona"])
+        assertEquals("Galaxy S22", a["respaldo/celular"])
+        assertEquals("true", a["descargas/servidor"])
+        assertEquals("2026.11.20", a["ytdlp/version"])
+        // Un QDateTime local: 26/11/2026 10:05:33.250 en la zona del celular
+        val zona = ZoneId.of("America/Argentina/Buenos_Aires")
+        val esperado = LocalDateTime.of(2026, 11, 26, 10, 5, 33, 250_000_000).atZone(zona).toInstant().toEpochMilli()
+        assertEquals(esperado, AjustesIni.fecha(a["respaldo/ultimo"]!!, zona))
+        assertNull(AjustesIni.fecha("no es fecha", zona))
+    }
+
+    // ── Pistas (calidad, audio y subtítulos) ──
+    @Test fun pistas() {
+        val oferta = OfertaVideo()
+        assertTrue(oferta.vacia)
+        val args = argumentosEleccion(Eleccion(listOf("es", "en"), listOf("es"), 720, "avc1", ""), "/tmp/subs")
+        val texto = args.joinToString(" ")
+        assertTrue(texto, "720" in texto)
+        assertTrue(texto, "es" in texto)
+    }
+}
