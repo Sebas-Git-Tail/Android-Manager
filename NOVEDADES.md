@@ -3,6 +3,15 @@
 Lo que cambió en cada versión. La app lo muestra la primera vez que se abre una versión nueva y siempre desde
 «Novedades» en el menú. Los cambios marcados [Sebastián] solo aparecen en sus equipos.
 
+## 1.15.0 (05/12/2026)
+- La app es nueva por dentro: todo lo que hace (videos, música, respaldo) ahora corre directo en Android.
+  Se ve y se usa igual, y se actualiza encima sin perder nada: ajustes, lista de descargados y respaldo.
+- La app ocupa un poco menos: el instalador baja de unos 57 MB a 51 MB.
+- [Sebastián] Toda en Kotlin (movil-android/), sin Qt ni el puente: la lógica de gui/ pasó a logica/ y nucleo/
+  (procesos con setsid para cortar yt-dlp/rsync enteros), Tema/Apps/Novedades de comun-android. Lee una vez los
+  ajustes de QSettings (Android-Manager.ini, fechas @DateTime incluidas). Los programas nativos siguen saliendo
+  de android/libs y android/assets (no están en git). gui/ queda solo como referencia y para la versión.
+
 ## 1.14.0 (01/12/2026)
 - El teclado ahora anda como en cualquier app: se abre al primer toque, no se come ni repite letras, la
   predicción y el autocorrector funcionan bien y la pantalla se acomoda sola para que se vea lo que escribís.

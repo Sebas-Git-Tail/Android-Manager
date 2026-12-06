@@ -3,7 +3,7 @@
 # esta lógica en C++ corre sin ventana en un servicio; se hablan por el puente (Puente.h).
 
 cmake_minimum_required(VERSION 3.21)
-project(AndroidManager VERSION 1.14.0 LANGUAGES C CXX)
+project(AndroidManager VERSION 1.15.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
