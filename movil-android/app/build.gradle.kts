@@ -6,10 +6,9 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
-// La versión es la de gui/CMakeLists.txt (como en la versión Qt).
+// La versión de la app: se cambia acá (publicar.sh la lee de esta línea).
 // versionCode = mayor*10000 + menor*100 + parche: Android solo instala encima si es mayor.
-val versionProyecto: String = Regex("""project\(AndroidManager VERSION (\d+\.\d+\.\d+)""")
-    .find(rootProject.file("../gui/CMakeLists.txt").readText())!!.groupValues[1]
+val versionProyecto = "1.15.0"
 val (mayor, menor, parche) = versionProyecto.split(".").map { it.toInt() }
 
 android {
@@ -76,7 +75,9 @@ val revisarNativos by tasks.registering {
             throw GradleException("Faltan los programas nativos en android/libs o android/assets (${faltan.joinToString()})")
     }
 }
-tasks.named("preBuild") { dependsOn(copiarNovedades, revisarNativos) }
+tasks.named("preBuild") { dependsOn(copiarNovedades) }
+// Se revisan al empaquetar el APK, no antes: las pruebas JVM no los necesitan
+tasks.matching { it.name.startsWith("merge") && it.name.endsWith("JniLibFolders") }.configureEach { dependsOn(revisarNativos) }
 
 kotlin {
     compilerOptions { jvmTarget.set(JvmTarget.JVM_17) }

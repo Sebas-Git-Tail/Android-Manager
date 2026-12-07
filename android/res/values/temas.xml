@@ -1,8 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<!-- Ventana mientras arranca (después dibuja Compose): mismo fondo que la app, claro u oscuro -->
-<resources>
-    <style name="TemaApp" parent="android:Theme.Material.Light.NoActionBar">
-        <item name="android:windowBackground">#F3F3F1</item>
-        <item name="android:statusBarColor">#2A78D6</item>
-    </style>
-</resources>

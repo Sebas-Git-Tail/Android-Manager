@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-# Pasa los íconos de trazo (SVG de comun/ui/iconos y gui/iconos) a VectorDrawable de Android, para la
-# interfaz en Kotlin (android/res/drawable/ic_<nombre>.xml). Se pintan blancos: Compose les pone el color
+# Pasa los íconos de trazo (SVG de iconos/ y de ../comun/ui/iconos) a VectorDrawable de Android, para la
+# interfaz en Kotlin (app/src/main/res/drawable/ic_<nombre>.xml). Se pintan blancos: Compose les pone el color
 # (Icon(tint = …)). Solo entiende lo que usan esos íconos: <path>, <circle> y <rect>, con viewBox 24×24.
 #   ./Iconos-android.py            convierte los de la lista USADOS
 import re
@@ -8,9 +8,10 @@ import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
-RAIZ = Path(__file__).resolve().parent
-ORIGENES = [RAIZ / "gui/iconos", RAIZ / "comun/ui/iconos"]     # los de la app ganan sobre los comunes
-DESTINO = RAIZ / "android/res/drawable"
+AQUI = Path(__file__).resolve().parent                        # movil-android/
+RAIZ = AQUI.parent                                            # la raíz del repo (para las rutas que se muestran)
+ORIGENES = [AQUI / "iconos", AQUI.parent / "comun/ui/iconos"]   # los de la app ganan sobre los comunes
+DESTINO = AQUI / "app/src/main/res/drawable"
 USADOS = """abrir aviso borrar cerrar descargar desplegar error escudo falla juego libro listo luna menu musica
 paquete pegar punto regalo reloj respaldo servidor siguiente sol video volver""".split()
 

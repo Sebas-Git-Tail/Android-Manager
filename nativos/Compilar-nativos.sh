@@ -1,6 +1,6 @@
 #!/bin/bash
 # Compila con el NDK los programas del respaldo y de la sección Servidor y los deja en esta carpeta. Después hay
-# que correr ../Preparar-binarios.sh y ../Compilar.sh para que entren en el APK.
+# que correr ../Preparar-binarios.sh y ../movil-android/compilar-apk.sh para que entren en el APK.
 #   rsync     sin dependencias externas
 #   dbclient  el cliente SSH de Dropbear: rsync lo usa en lugar de ssh, y toma la contraseña
 #             de la variable DROPBEAR_PASSWORD
