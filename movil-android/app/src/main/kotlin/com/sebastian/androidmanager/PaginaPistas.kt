@@ -179,7 +179,8 @@ private fun TarjetaFormato(t: OpcionesPistas.TarjetaContenedor, elegida: Boolean
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(t.nombre, Modifier.weight(1f), fontSize = 20.sp, fontWeight = FontWeight.Bold, color = c.tinta)
             if (t.recomendado)
-                Insignia("Recomendado", c.acentoSuave, c.azul)
+                // Sobre la tarjeta elegida (fondo acentoSuave) va llena, para que no se pierda
+                if (elegida) Insignia("Recomendado", c.azul) else Insignia("Recomendado", c.acentoSuave, c.azul)
             if (elegida)
                 Icono(R.drawable.ic_listo, c.azul, lado = 22.dp)
         }
