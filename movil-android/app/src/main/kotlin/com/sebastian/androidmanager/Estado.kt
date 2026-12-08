@@ -24,7 +24,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 sealed class Pantalla(val titulo: String) {
     data object Portada : Pantalla("Android-Manager")
     data class Descargas(val musica: Boolean) : Pantalla(if (musica) "Música" else "Videos")
-    data object Pistas : Pantalla("Calidad, audio y subtítulos")
+    data object Pistas : Pantalla("Formato, calidad, audio y subtítulos")
     data object Respaldo : Pantalla("Respaldo")
     data object Servidor : Pantalla("Servidor")
     data object Minecraft : Pantalla("Minecraft")

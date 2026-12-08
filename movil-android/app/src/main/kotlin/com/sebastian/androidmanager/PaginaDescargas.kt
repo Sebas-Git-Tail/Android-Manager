@@ -83,7 +83,7 @@ fun PaginaDescargas(modelo: Descargas) {
                 Interruptor("Bajar la playlist completa", modelo.bool("playlist"), !ocupada) { modelo.poner("playlist", it) }
             }
             if (!musica)
-                Interruptor("Elegir calidad, audio y subtítulos", modelo.bool("elegirPistas"), !ocupada) { modelo.poner("elegirPistas", it) }
+                Interruptor("Elegir formato, calidad, audio y subtítulos", modelo.bool("elegirPistas"), !ocupada) { modelo.poner("elegirPistas", it) }
             Interruptor("Bajar con el servidor", modelo.bool("usarServidor"), !ocupada) { modelo.poner("usarServidor", it) }
             Nota(if (modelo.bool("usarServidor"))
                      "Lo baja el servidor con las cookies de su navegador (siempre activadas) y después llega al celular."

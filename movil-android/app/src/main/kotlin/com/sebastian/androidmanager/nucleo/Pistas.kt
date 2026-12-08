@@ -2,8 +2,8 @@
 // los mismos de Windows-Manager):
 //  - OfertaVideo lee la respuesta de «yt-dlp -J» (qué pistas de audio, subtítulos, calidades y códecs ofrece cada
 //    video), como hace Logica/Descargar.sh --pistas en el Manager de Linux.
-//  - argumentosEleccion() arma las opciones de yt-dlp para bajar lo elegido, siempre en MKV, con el mismo selector de
-//    formatos que Descargar.sh.
+//  - argumentosEleccion() arma las opciones de yt-dlp para bajar lo elegido, en el formato elegido (MKV, MP4 o WebM),
+//    con el mismo selector de formatos que Descargar.sh.
 //  - OpcionesPistas dice qué se muestra en la página «Calidad, audio y subtítulos» y en qué orden.
 // Sin nada de Android: se prueba en la JVM (NucleoTest).
 package com.sebastian.androidmanager.nucleo
@@ -28,6 +28,7 @@ data class Eleccion(
     val calidad: Int = 0,           // altura máxima; 0 = la mejor
     val vcodec: String = "",
     val acodec: String = "",
+    val contenedor: String = "",    // formato del archivo: mkv (o vacío, lo de siempre), mp4 o webm
 )
 
 // Los idiomas terminan dentro de opciones de yt-dlp: solo valen códigos simples
@@ -203,45 +204,78 @@ private fun conIdiomas(video: String, filtroAudio: String, idiomas: List<String>
     return selector.toString()
 }
 
+// Lo que entra en cada formato (OpcionesPistas.entraEn), como filtro de yt-dlp. En MP4 también vale un códec que el
+// sitio no informa (suele ser un .mp4 de los de siempre); en WebM no, porque si no entra, falla al unir.
+private fun compatVideo(contenedor: String) = when (contenedor) {
+    "mp4" -> "[vcodec~=?'^(avc[13]|h264|hev1|hvc1|hevc|h265|av01|vp0?9)']"
+    "webm" -> "[vcodec~='^(vp0?[89]|av01)']"
+    else -> ""
+}
+
+private fun compatAudio(contenedor: String) = when (contenedor) {
+    "mp4" -> "[acodec~=?'^(mp4a|aac|mp3|opus|flac|ac-?3|ec-?3|eac3)']"
+    "webm" -> "[acodec~='^(opus|vorbis)']"
+    else -> ""
+}
+
 /**
- * Opciones de yt-dlp para un video: MKV, subtítulos incrustados y selector de formatos.
+ * Opciones de yt-dlp para un video: formato del archivo (MKV si no se eligió otro), subtítulos incrustados y selector
+ * de formatos. Van DESPUÉS de las opciones de siempre (--embed-thumbnail…), porque en WebM la apagan.
  * carpetaSubtitulos: donde quedan los .vtt sueltos (temporal, para que no queden junto al video).
  */
 fun argumentosEleccion(eleccion: Eleccion, carpetaSubtitulos: String): List<String> {
-    // Los videos siempre en MKV: une video y audio en MKV y pasa a MKV lo que venga en un solo archivo
-    val argumentos = mutableListOf("--merge-output-format", "mkv", "--remux-video", "mkv")
+    // El formato elegido: une video y audio en él y pasa a él lo que venga en un solo archivo
+    val contenedor = OpcionesPistas.contenedor(eleccion.contenedor)
+    val argumentos = mutableListOf("--merge-output-format", contenedor, "--remux-video", contenedor)
+    when (contenedor) {
+        // Que se vea en todos lados (Discord, WhatsApp, celulares): H.264 y AAC antes que lo demás
+        "mp4" -> argumentos += listOf("-S", "vcodec:h264,acodec:aac")
+        // WebM no lleva carátula: con --embed-thumbnail yt-dlp marca la descarga como fallida
+        "webm" -> argumentos += "--no-embed-thumbnail"
+    }
 
-    // Subtítulos elegidos: incrustados (se activan desde el reproductor)
+    // Subtítulos elegidos: incrustados (se activan desde el reproductor). WebM solo acepta WebVTT
     val subtitulos = eleccion.subtitulos.filter(::idiomaValido)
-    if (subtitulos.isNotEmpty())
+    if (subtitulos.isNotEmpty()) {
         argumentos += listOf("--write-subs", "--write-auto-subs", "--embed-subs", "--sub-langs", subtitulos.joinToString(","),
             "-o", "subtitle:$carpetaSubtitulos/%(id)s.%(ext)s")
+        if (contenedor == "webm") argumentos += listOf("--convert-subs", "vtt")
+    }
 
-    // Selector de formatos: de lo más parecido a lo pedido a lo menos (como Descargar.sh)
+    // Selector de formatos: de lo más parecido a lo pedido a lo menos (como Descargar.sh). Un códec que no entra en el
+    // formato elegido no se tiene en cuenta, y todas las alternativas llevan lo que entra en él.
     val idiomas = eleccion.audios.filter(::idiomaValido)
     val alto = if (eleccion.calidad > 0) "[height<=${eleccion.calidad}]" else ""
-    val vcodec = filtroVcodec(eleccion.vcodec)
-    val acodec = filtroAcodec(eleccion.acodec)
+    val vcodec = if (OpcionesPistas.entraEn(eleccion.vcodec, contenedor)) filtroVcodec(eleccion.vcodec) else ""
+    val acodec = if (OpcionesPistas.entraEn(eleccion.acodec, contenedor)) filtroAcodec(eleccion.acodec) else ""
+    val cv = compatVideo(contenedor)
+    val ca = compatAudio(contenedor)
     // «bv» y no «bv*»: bv* acepta formatos que ya traen audio y entonces no se les puede sumar otro
-    if ((alto + vcodec + acodec).isNotEmpty() || idiomas.isNotEmpty()) {
-        val pedido = "bv$alto$vcodec"
-        val soloAlto = "bv$alto"
+    if ((alto + vcodec + acodec + cv).isNotEmpty() || idiomas.isNotEmpty()) {
+        val pedido = "bv$alto$vcodec$cv"
+        val soloAlto = "bv$alto$cv"
         val selector = StringBuilder()
         if (idiomas.isNotEmpty()) {
-            selector.append(conIdiomas(pedido, acodec, idiomas))
+            selector.append(conIdiomas(pedido, acodec + ca, idiomas))
             if ((vcodec + acodec).isNotEmpty())
-                selector.append(conIdiomas(soloAlto, "", idiomas))
+                selector.append(conIdiomas(soloAlto, ca, idiomas))
             argumentos += "--audio-multistreams"
         }
-        if (acodec.isNotEmpty()) selector.append(pedido).append("+ba").append(acodec).append('/')
-        selector.append(pedido).append("+ba/")
-        if ((alto + vcodec).isNotEmpty()) selector.append("b").append(alto).append(vcodec).append('/')   // video y audio juntos (algunos sitios)
-        if (vcodec.isNotEmpty()) selector.append(soloAlto).append("+ba/")
-        if (alto.isNotEmpty() && vcodec.isNotEmpty()) selector.append("b").append(alto).append('/')
-        argumentos += listOf("-f", selector.toString() + "bv*+ba/b")
+        if (acodec.isNotEmpty()) selector.append(pedido).append("+ba").append(acodec).append(ca).append('/')
+        selector.append(pedido).append("+ba").append(ca).append('/')
+        if ((alto + vcodec).isNotEmpty()) selector.append("b").append(alto).append(vcodec).append(cv).append(ca).append('/')   // video y audio juntos (algunos sitios)
+        if (vcodec.isNotEmpty()) selector.append(soloAlto).append("+ba").append(ca).append('/')
+        if (alto.isNotEmpty() && vcodec.isNotEmpty()) selector.append("b").append(alto).append(cv).append(ca).append('/')
+        argumentos += listOf("-f", "${selector}bv*$cv+ba$ca/b$cv$ca")
     }
     return argumentos
 }
+
+/** El error de yt-dlp, explicado si es por el formato elegido (WebM sin VP9/AV1 y Opus). */
+fun explicarFallo(mensaje: String, contenedor: String): String =
+    if (OpcionesPistas.contenedor(contenedor) == "webm" && "Requested format is not available" in mensaje)
+        "Este video no viene en VP9 o AV1 con Opus, así que no entra en WebM: bajalo en MKV o MP4."
+    else mensaje
 
 /** Qué se muestra en la página «Calidad, audio y subtítulos» y en qué orden (los mismos textos que en Windows). */
 object OpcionesPistas {
@@ -351,13 +385,68 @@ object OpcionesPistas {
      * Con una calidad elegida, los códecs de video que no existen en ella se marcan: si se eligen igual, se baja ese
      * códec en la calidad más cercana por debajo (o la calidad con otro códec), nunca falla.
      */
-    fun textoCodecVideo(familia: String, alto: Int, formatos: List<FormatoVideo>): String =
-        if (alto == 0 || familia in enEseAlto(alto, formatos)) nombreCodec(familia)
-        else "${nombreCodec(familia)} — no está en ${alto}p"
+    fun textoCodecVideo(familia: String, alto: Int, formatos: List<FormatoVideo>, contenedor: String = ""): String = when {
+        !entraEn(familia, contenedor) -> "${nombreCodec(familia)} — no entra en ${nombreContenedor(contenedor)}"
+        alto == 0 || familia in enEseAlto(alto, formatos) -> nombreCodec(familia)
+        else -> "${nombreCodec(familia)} — no está en ${alto}p"
+    }
 
-    /** Lo que se va a bajar con esa calidad y ese códec (texto de debajo de las opciones). */
-    fun explicacion(alto: Int, vcodec: String, formatos: List<FormatoVideo>): String =
-        if (vcodec.isNotEmpty() && alto != 0 && vcodec !in enEseAlto(alto, formatos))
-            "Se baja ${nombreCodec(vcodec)} en la mejor calidad que tenga por debajo de ${alto}p."
-        else "El archivo queda en MKV. Si un video no tiene lo elegido, se baja lo más parecido."
+    /** Lo mismo para un códec de audio (solo avisa si no entra en el formato elegido). */
+    fun textoCodecAudio(familia: String, contenedor: String): String =
+        if (entraEn(familia, contenedor)) nombreCodec(familia) else "${nombreCodec(familia)} — no entra en ${nombreContenedor(contenedor)}"
+
+    /** Lo que se va a bajar con esa calidad, ese códec y ese formato (texto de debajo de las opciones). */
+    fun explicacion(alto: Int, vcodec: String, formatos: List<FormatoVideo>, contenedor: String = ""): String {
+        val c = contenedor(contenedor)
+        return when {
+            vcodec.isNotEmpty() && entraEn(vcodec, c) && alto != 0 && vcodec !in enEseAlto(alto, formatos) ->
+                "Se baja ${nombreCodec(vcodec)} en la mejor calidad que tenga por debajo de ${alto}p."
+            c == "mp4" -> "El archivo queda en MP4. Con «Cualquiera» se prefiere H.264 y AAC, que se ven en todos lados " +
+                "(en YouTube, H.264 llega hasta 1080p)."
+            c == "webm" -> "El archivo queda en WebM: solo VP9, AV1 o VP8 con Opus o Vorbis. Si un video no los tiene, " +
+                "no se puede bajar así."
+            else -> "El archivo queda en MKV. Si un video no tiene lo elegido, se baja lo más parecido."
+        }
+    }
+
+    // ── Formato del archivo (contenedor), como en comun-qt ──
+
+    /** mkv (lo de siempre: entra todo), mp4 o webm. Vacío o desconocido cuenta como mkv. */
+    fun contenedor(pedido: String) = if (pedido == "mp4" || pedido == "webm") pedido else "mkv"
+    fun nombreContenedor(pedido: String) = when (contenedor(pedido)) { "webm" -> "WebM"; "mp4" -> "MP4"; else -> "MKV" }
+    val CONTENEDORES = listOf("mkv", "mp4", "webm")
+
+    private val ENTRA_MP4 = setOf("h264", "h265", "av1", "vp9", "aac", "mp3", "opus", "flac", "ac3", "eac3")
+    private val ENTRA_WEBM = setOf("vp9", "av1", "vp8", "opus", "vorbis")
+
+    /** Si un códec (de video o de audio) puede ir dentro de ese formato sin convertirlo. MKV acepta todo. */
+    fun entraEn(familia: String, contenedor: String): Boolean = familia.isEmpty() || when (contenedor(contenedor)) {
+        "mp4" -> familia in ENTRA_MP4
+        "webm" -> familia in ENTRA_WEBM
+        else -> true
+    }
+
+    /** Una ventaja (bueno) o desventaja de un formato. */
+    data class Punto(val bueno: Boolean, val texto: String)
+    /** Una tarjeta para elegir el formato, como las de «Elegí un reproductor» de Bodrio. */
+    data class TarjetaContenedor(val id: String, val nombre: String, val descripcion: String, val puntos: List<Punto>,
+                                 val recomendado: Boolean = false)
+
+    val TARJETAS = listOf(
+        TarjetaContenedor("mkv", "MKV", "Lo de siempre: guarda todo tal como viene.", listOf(
+            Punto(true, "Entra cualquier calidad, códec, audio y subtítulo"),
+            Punto(true, "Varios idiomas de audio y subtítulos en un solo archivo"),
+            Punto(false, "En Discord y WhatsApp no se ve: hay que descargarlo"),
+            Punto(false, "Algunos celulares y televisores no lo abren")), recomendado = true),
+        TarjetaContenedor("mp4", "MP4", "El más compatible: se ve en todos lados.", listOf(
+            Punto(true, "Se ve directo en Discord, WhatsApp y el navegador"),
+            Punto(true, "Lo abren todos los celulares, televisores y programas"),
+            Punto(true, "También lleva varios audios y subtítulos"),
+            Punto(false, "Prefiere H.264: en YouTube, hasta 1080p"))),
+        TarjetaContenedor("webm", "WebM", "El formato libre de la web.", listOf(
+            Punto(true, "Se ve directo en Discord y el navegador"),
+            Punto(true, "Guarda la mejor calidad de YouTube (VP9 o AV1)"),
+            Punto(false, "Algunos celulares y programas no lo abren"),
+            Punto(false, "Sin carátula, y no sirve si el video no viene en VP9 o AV1"))),
+    )
 }

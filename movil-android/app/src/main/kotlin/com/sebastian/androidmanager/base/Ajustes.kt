@@ -21,6 +21,7 @@ object Ajustes {
     const val YTDLP_HUELLA = "ytdlp/huella"
     const val YTDLP_VERSION = "ytdlp/version"
     const val DESCARGAS_SERVIDOR = "descargas/servidor"
+    const val DESCARGAS_ELEGIR = "descargas/elegir"     // «Elegir formato, calidad, audio y subtítulos»
 
     private lateinit var prefs: SharedPreferences
 

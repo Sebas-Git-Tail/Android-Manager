@@ -34,6 +34,7 @@ import com.sebastian.androidmanager.nucleo.TrabajoServidor.nombreSeguro
 import com.sebastian.androidmanager.nucleo.TrabajoServidor.terminado
 import com.sebastian.androidmanager.nucleo.argumentosConsulta
 import com.sebastian.androidmanager.nucleo.argumentosEleccion
+import com.sebastian.androidmanager.nucleo.explicarFallo
 import com.sebastian.comun.red.ConfigServidor
 import org.json.JSONArray
 import org.json.JSONObject
@@ -89,12 +90,12 @@ class ModeloPistas(nombre: String) : Objeto(nombre) {
         this["secundarios"] = subtitulos.count { it.secundario }     // traducciones automáticas ocultas
     }
 
-    /** Nombre de un códec de video, avisando si no está en la calidad elegida. */
-    fun textoCodecVideo(familia: String, alto: Int) =
-        if (familia.isEmpty()) "Cualquiera" else OpcionesPistas.textoCodecVideo(familia, alto, formatos)
+    /** Nombre de un códec de video, avisando si no está en la calidad elegida o no entra en el formato. */
+    fun textoCodecVideo(familia: String, alto: Int, contenedor: String) =
+        if (familia.isEmpty()) "Cualquiera" else OpcionesPistas.textoCodecVideo(familia, alto, formatos, contenedor)
 
-    /** Qué se va a bajar con esa calidad y ese códec. */
-    fun explicacion(alto: Int, vcodec: String) = OpcionesPistas.explicacion(alto, vcodec, formatos)
+    /** Qué se va a bajar con esa calidad, ese códec y ese formato. */
+    fun explicacion(alto: Int, vcodec: String, contenedor: String) = OpcionesPistas.explicacion(alto, vcodec, formatos, contenedor)
 }
 
 class Descargas(val musica: Boolean, private val herramientas: Herramientas) : Objeto(if (musica) "Musica" else "Videos") {
@@ -176,7 +177,8 @@ class Descargas(val musica: Boolean, private val herramientas: Herramientas) : O
         this["carpeta"] = "$ALMACENAMIENTO/Movies"
         this["playlist"] = false
         this["usarServidor"] = Ajustes.bool(Ajustes.DESCARGAS_SERVIDOR, true)
-        this["elegirPistas"] = false
+        // Se recuerda: quien siempre quiere MP4 (para Discord) la prende una sola vez
+        this["elegirPistas"] = !musica && Ajustes.bool(Ajustes.DESCARGAS_ELEGIR, false)
         this["ocupada"] = false
         this["estado"] = ""
         this["tipoEstado"] = INFO
@@ -207,6 +209,8 @@ class Descargas(val musica: Boolean, private val herramientas: Herramientas) : O
             if (ocupada) { this["usarServidor"] = !(valor as Boolean); return }
             Ajustes.poner(Ajustes.DESCARGAS_SERVIDOR, valor == true)
         }
+        if (clave == "elegirPistas" && !musica)
+            Ajustes.poner(Ajustes.DESCARGAS_ELEGIR, valor == true)
     }
 
     /** Al cerrar la app: corta lo que haya sin esperar. */
@@ -438,16 +442,12 @@ class Descargas(val musica: Boolean, private val herramientas: Herramientas) : O
         }
         fallidas = 0
         fallidasNuevas.clear()    // las que no se pudieron consultar igual se intentan bajar
-        if (oferta.vacia) {
-            anotar("No hay calidades, subtítulos ni otras pistas de audio para elegir: se descarga como siempre.")
-            siguienteUrl()
-            return
-        }
+        // Aunque el sitio no informe calidades ni pistas, se pregunta igual: el formato siempre se puede elegir
         pedirEleccion()
     }
 
     private fun pedirEleccion() {
-        ponerEstado("Elegí la calidad, los códecs y qué subtítulos y pistas de audio incluir.")
+        ponerEstado("Elegí el formato, la calidad y qué subtítulos y pistas de audio incluir.")
         pistas.cargar(oferta)
         esperandoEleccion = true
         emitir("pedirEleccion")
@@ -504,7 +504,7 @@ class Descargas(val musica: Boolean, private val herramientas: Herramientas) : O
             argumentos += "-x"
             if (!playlist) argumentos += "--no-playlist"
         } else {
-            // MKV siempre; calidad, códecs, pistas y subtítulos si se eligieron
+            // El formato elegido (MKV si no); calidad, códecs, pistas y subtítulos si se eligieron
             argumentos += argumentosEleccion(eleccion, carpetaSubtitulos().path)
         }
         argumentos += listOf("--", url)
@@ -594,7 +594,8 @@ class Descargas(val musica: Boolean, private val herramientas: Herramientas) : O
         if (!cancelado && (codigo != 0 || porSenal || listas == antes)) {
             fallidas++
             anotarFallida(urlsPedidas.getOrElse(indice - 1) { "" })
-            anotar("× Falló: " + mensajeError.ifEmpty { "yt-dlp terminó con código $codigo" })
+            anotar("× Falló: " + if (mensajeError.isEmpty()) "yt-dlp terminó con código $codigo"
+                else explicarFallo(mensajeError, if (musica) "" else eleccion.contenedor))
             if (musica)
                 anotar("   Puede deberse a la falta de cookies (probá con «Bajar con el servidor», que usa las del servidor).")
         }
@@ -741,12 +742,7 @@ class Descargas(val musica: Boolean, private val herramientas: Herramientas) : O
             }
             fallidas = 0
             fallidasNuevas.clear()    // las que no se pudieron consultar igual se mandan a bajar
-            if (oferta.vacia) {
-                anotar("No hay calidades, subtítulos ni otras pistas de audio para elegir: se descarga como siempre.")
-                remotoCrearTrabajo()
-                return@enviar
-            }
-            pedirEleccion()
+            pedirEleccion()           // siempre: el formato se puede elegir aunque no haya nada más
         }
     }
 
@@ -757,6 +753,7 @@ class Descargas(val musica: Boolean, private val herramientas: Herramientas) : O
             .put("playlist", if (musica) playlist else true)
         if (!musica) {
             datos.put("calidad", eleccion.calidad).put("vcodec", eleccion.vcodec).put("acodec", eleccion.acodec)
+                .put("contenedor", eleccion.contenedor)     // un servidor sin actualizar lo ignora (MKV)
                 .put("audios", JSONArray(eleccion.audios)).put("subtitulos", JSONArray(eleccion.subtitulos))
         }
         ponerProgreso(-1, 0)

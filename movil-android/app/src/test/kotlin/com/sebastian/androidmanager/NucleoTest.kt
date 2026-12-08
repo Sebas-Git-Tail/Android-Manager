@@ -9,8 +9,10 @@ import com.sebastian.androidmanager.nucleo.AnalisisRsync
 import com.sebastian.androidmanager.nucleo.Eleccion
 import com.sebastian.androidmanager.nucleo.HistorialDescargas
 import com.sebastian.androidmanager.nucleo.OfertaVideo
+import com.sebastian.androidmanager.nucleo.OpcionesPistas
 import com.sebastian.androidmanager.nucleo.TrabajoServidor
 import com.sebastian.androidmanager.nucleo.argumentosEleccion
+import com.sebastian.androidmanager.nucleo.explicarFallo
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -258,5 +260,36 @@ class NucleoTest {
         val texto = args.joinToString(" ")
         assertTrue(texto, "720" in texto)
         assertTrue(texto, "es" in texto)
+        assertEquals(listOf("--merge-output-format", "mkv", "--remux-video", "mkv"), args.take(4))
+        assertFalse("-f" in argumentosEleccion(Eleccion(), "/tmp/subs"))     // sin nada elegido, lo de siempre
+    }
+
+    // ── Formato del archivo (los mismos resultados que tst_descargas de comun-qt) ──
+    @Test fun contenedores() {
+        val mp4 = argumentosEleccion(Eleccion(contenedor = "mp4"), "/tmp/subs")
+        assertEquals("mp4", mp4[1]); assertEquals("mp4", mp4[3])
+        assertEquals("vcodec:h264,acodec:aac", mp4[mp4.indexOf("-S") + 1])
+        assertTrue(mp4[mp4.indexOf("-f") + 1].startsWith("bv[vcodec~=?'^(avc"))
+
+        val webm = argumentosEleccion(Eleccion(subtitulos = listOf("es"), vcodec = "h264", contenedor = "webm"), "/tmp/subs")
+        assertEquals("webm", webm[1])
+        assertTrue("--no-embed-thumbnail" in webm)
+        assertEquals("vtt", webm[webm.indexOf("--convert-subs") + 1])
+        assertEquals("bv[vcodec~='^(vp0?[89]|av01)']+ba[acodec~='^(opus|vorbis)']/" +
+            "bv*[vcodec~='^(vp0?[89]|av01)']+ba[acodec~='^(opus|vorbis)']/" +
+            "b[vcodec~='^(vp0?[89]|av01)'][acodec~='^(opus|vorbis)']", webm[webm.indexOf("-f") + 1])
+
+        val sinFormato = "[youtube] x: Requested format is not available"
+        assertTrue("MKV o MP4" in explicarFallo(sinFormato, "webm"))
+        assertEquals(sinFormato, explicarFallo(sinFormato, ""))
+
+        assertEquals("mkv", OpcionesPistas.contenedor("avi"))
+        assertFalse(OpcionesPistas.entraEn("vp8", "mp4"))
+        assertFalse(OpcionesPistas.entraEn("aac", "webm"))
+        assertTrue(OpcionesPistas.entraEn("", "webm"))
+        assertEquals("AAC — no entra en WebM", OpcionesPistas.textoCodecAudio("aac", "webm"))
+        assertEquals(listOf("mkv", "mp4", "webm"), OpcionesPistas.TARJETAS.map { it.id })
+        assertTrue(OpcionesPistas.TARJETAS[0].recomendado && OpcionesPistas.TARJETAS.drop(1).none { it.recomendado })
+        assertTrue(OpcionesPistas.explicacion(0, "", emptyList(), "mp4").startsWith("El archivo queda en MP4"))
     }
 }

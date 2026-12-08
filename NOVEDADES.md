@@ -3,6 +3,14 @@
 Lo que cambió en cada versión. La app lo muestra la primera vez que se abre una versión nueva y siempre desde
 «Novedades» en el menú. Los cambios marcados [Sebastián] solo aparecen en sus equipos.
 
+## 1.16.0 (08/12/2026)
+- En Videos, «Elegir formato, calidad, audio y subtítulos» deja elegir el formato del archivo con tres
+  tarjetas que muestran lo bueno y lo malo de cada uno: MKV (el de siempre, sigue siendo el de entrada), MP4
+  y WebM. En MP4 los videos se ven directo en Discord y WhatsApp, sin que los demás tengan que descargarlos.
+  Sirve bajando en el celular y bajando con el servidor.
+- Ese interruptor ahora se recuerda: si siempre querés elegir, lo prendés una sola vez.
+- [Sebastián] Con el servidor manda `contenedor` en api/trabajos (un servidor sin actualizar baja en MKV).
+
 ## 1.15.0 (05/12/2026)
 - La app es nueva por dentro: todo lo que hace (videos, música, respaldo) ahora corre directo en Android.
   Se ve y se usa igual, y se actualiza encima sin perder nada: ajustes, lista de descargados y respaldo.
