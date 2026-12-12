@@ -3,6 +3,10 @@
 Lo que cambió en cada versión. La app lo muestra la primera vez que se abre una versión nueva y siempre desde
 «Novedades» en el menú. Los cambios marcados [Sebastián] solo aparecen en sus equipos.
 
+## 1.17.1 (12/12/2026)
+- En Respaldo se ven los dos destinos en el orden en que se copian: primero el RAID de la PC de Sebastián y
+  después el servidor. Antes solo se veía la carpeta del servidor.
+
 ## 1.17.0 (12/12/2026)
 - El respaldo del celular se guarda ahora en dos lugares: primero en el RAID de la PC de Sebastián y después en
   el servidor, como siempre. Si la PC está apagada o en reposo, el servidor la prende sola. Al terminar se

@@ -8,7 +8,7 @@ plugins {
 
 // La versión de la app: se cambia acá (publicar.sh la lee de esta línea).
 // versionCode = mayor*10000 + menor*100 + parche: Android solo instala encima si es mayor.
-val versionProyecto = "1.17.0"
+val versionProyecto = "1.17.1"
 val (mayor, menor, parche) = versionProyecto.split(".").map { it.toInt() }
 
 android {

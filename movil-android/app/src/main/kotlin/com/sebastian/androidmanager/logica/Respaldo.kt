@@ -11,7 +11,7 @@
 // PC está apagada o en reposo, el servidor la prende, y al terminar se apaga solo si estaba apagada del todo.
 //
 // Propiedades: persona, celular, simular (el formulario), destino, ultimoRespaldo, disponible, ocupada, estado,
-// tipoEstado, progreso, archivo, avisos, cantidadAvisos, restaurando, listado, versiones.
+// tipoEstado, progreso, destinoRaid, archivo, avisos, cantidadAvisos, restaurando, listado, versiones.
 package com.sebastian.androidmanager.logica
 
 import com.sebastian.androidmanager.Recordatorio
@@ -137,6 +137,7 @@ class Respaldo(private val herramientas: Herramientas) : Objeto("Respaldo") {
 
     private fun publicarNombres() {
         this["destino"] = if (persona().isEmpty() || celular().isEmpty()) "" else rutaEnServidor()
+        this["destinoRaid"] = if (persona().isEmpty() || celular().isEmpty()) "" else RaidPc.rutaEnRaid(rutaEnServidor(), ConfigServidor.carpetaRespaldos)
     }
 
     // Se guardan apenas se escriben, para que sigan ahí al volver a abrir la app. Haberlos escrito no confirma el
