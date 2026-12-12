@@ -3,6 +3,15 @@
 Lo que cambió en cada versión. La app lo muestra la primera vez que se abre una versión nueva y siempre desde
 «Novedades» en el menú. Los cambios marcados [Sebastián] solo aparecen en sus equipos.
 
+## 1.17.0 (12/12/2026)
+- El respaldo del celular se guarda ahora en dos lugares: primero en el RAID de la PC de Sebastián y después en
+  el servidor, como siempre. Si la PC está apagada o en reposo, el servidor la prende sola. Al terminar se
+  vuelve a apagar, pero solo si estaba apagada: si estaba prendida o en reposo, queda como estaba. Si la PC no
+  aparece, el respaldo se hace igual en el servidor.
+- [Sebastián] Igual que Arch-Linux-Manager 4.20.0: `prender-pc.sh --estado`, `rsync-al-raid.sh` como
+  `--rsync-path` y `apagar-pc.sh --esperar-respaldos`, todo con la contraseña del servidor (dbclient). La
+  simulación y restaurar siguen solo con el servidor.
+
 ## 1.16.0 (08/12/2026)
 - En Videos, «Elegir formato, calidad, audio y subtítulos» deja elegir el formato del archivo con tres
   tarjetas que muestran lo bueno y lo malo de cada uno: MKV (el de siempre, sigue siendo el de entrada), MP4

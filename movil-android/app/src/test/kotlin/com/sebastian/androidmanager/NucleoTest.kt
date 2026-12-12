@@ -10,6 +10,7 @@ import com.sebastian.androidmanager.nucleo.Eleccion
 import com.sebastian.androidmanager.nucleo.HistorialDescargas
 import com.sebastian.androidmanager.nucleo.OfertaVideo
 import com.sebastian.androidmanager.nucleo.OpcionesPistas
+import com.sebastian.androidmanager.nucleo.RaidPc
 import com.sebastian.androidmanager.nucleo.TrabajoServidor
 import com.sebastian.androidmanager.nucleo.argumentosEleccion
 import com.sebastian.androidmanager.nucleo.explicarFallo
@@ -26,6 +27,33 @@ import java.time.ZoneId
 import java.util.Base64
 
 class NucleoTest {
+    // ── RAID de la PC ──
+    @Test fun raidEstado() {
+        assertEquals(RaidPc.Estado.Prendida, RaidPc.estado(listOf("Magic packet enviado; esperando SSH…", "PC prendida y con SSH (≈25 s).", "ESTADO prendida")))
+        assertEquals(RaidPc.Estado.YaPrendida, RaidPc.estado(listOf("ESTADO ya-prendida")))
+        assertEquals(RaidPc.Estado.YaPrendida, RaidPc.estado(listOf("ESTADO prendida-por-wol")))
+        assertEquals(RaidPc.Estado.Despertada, RaidPc.estado(listOf("ESTADO despertada")))
+        assertEquals(RaidPc.Estado.SinRespuesta, RaidPc.estado(listOf("ESTADO sin-respuesta")))
+        assertEquals(RaidPc.Estado.SinRespuesta, RaidPc.estado(emptyList()))
+        assertEquals(RaidPc.Estado.SinRespuesta, RaidPc.estado(listOf("prendida")))
+        // Solo se apaga si estaba apagada del todo
+        assertTrue(RaidPc.seApaga(RaidPc.Estado.Prendida))
+        for (e in listOf(RaidPc.Estado.YaPrendida, RaidPc.Estado.Despertada, RaidPc.Estado.SinRespuesta)) assertFalse(RaidPc.seApaga(e))
+        assertFalse(RaidPc.hayRaid(RaidPc.Estado.SinRespuesta))
+        assertTrue(RaidPc.hayRaid(RaidPc.Estado.Despertada))
+    }
+
+    @Test fun raidRutaYApagado() {
+        assertEquals("/mnt/raid/Respaldos/Servidor/carina/Galaxy S22/",
+            RaidPc.rutaEnRaid("/home/sebastian/Respaldos/carina/Galaxy S22/", "/home/sebastian/Respaldos/"))
+        assertEquals("", RaidPc.rutaEnRaid("/otra/carina/x/", "/home/sebastian/Respaldos/"))
+        assertEquals(listOf("La PC de Sebastián se apagó (estaba apagada antes del respaldo)."), RaidPc.avisosApagado(0, listOf("PC apagándose.", "")))
+        assertEquals(listOf("Se está copiando otro respaldo: la PC se apaga sola cuando termine."),
+            RaidPc.avisosApagado(0, listOf("Se está copiando otro respaldo: la PC se apaga sola cuando termine.")))
+        assertEquals(listOf("La PC de Sebastián queda prendida:", "No la apago: alguien la está usando:", "- Steam abierto"),
+            RaidPc.avisosApagado(3, listOf("No la apago: alguien la está usando:", "  - Steam abierto")))
+    }
+
     // ── rsync ──
     @Test fun porcentaje() {
         assertEquals(99, AnalisisRsync.porcentaje("2.00MB  99%  2.00GB/s 0:00:01 (xfr#1, to-chk=0/3)"))
