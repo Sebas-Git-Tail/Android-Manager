@@ -27,7 +27,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 /**
- * «Respaldo» (PaginaRespaldo.qml): a qué carpeta del servidor va, la contraseña SSH y el botón. Por --delete,
+ * «Respaldo» (PaginaRespaldo.qml): a qué carpeta del servidor va, la contraseña (solo si el servidor la pide: desde la
+ * 1.18.0 el celular entra con su propia clave) y el botón. Por --delete,
  * lo que se borró del celular también sale del respaldo (queda 30 días en «anteriores»): la primera vez (y
  * cada vez que cambia el destino) C++ pregunta si la carpeta es la correcta (Estado: ConfirmarDestino).
  * Abajo, «Restaurar»: traer al celular lo que hay en el servidor.
@@ -107,8 +108,10 @@ fun PaginaRespaldo() {
 
         // ── Servidor ──
         Seccion("Servidor", habilitada = !ocupada) {
-            Campo(contrasena, { contrasena = it }, "Contraseña SSH del servidor", tipo = TipoCampo.Contrasena,
+            Campo(contrasena, { contrasena = it }, "Contraseña del servidor", tipo = TipoCampo.Contrasena,
                 habilitado = !ocupada, foco = focoContrasena, alAceptar = { r.empezar(contrasena) })
+            Nota("Solo si te la pide: el celular entra con su propia clave, que solo sirve para su respaldo.",
+                Modifier.padding(bottom = 8.dp))
             Interruptor("Solo simular (no copia ni borra nada)", r.bool("simular"), !ocupada) { r.poner("simular", it) }
         }
 
@@ -122,7 +125,7 @@ fun PaginaRespaldo() {
 
         // ── Restaurar: del servidor al celular ──
         Seccion("Restaurar", habilitada = !ocupada) {
-            Text("Trae al celular lo que está en el servidor. No borra nada del celular ni reemplaza lo que acá sea más nuevo. Usa la contraseña de arriba.",
+            Text("Trae al celular lo que está en el servidor. No borra nada del celular ni reemplaza lo que acá sea más nuevo.",
                 fontSize = 13.sp, color = c.tintaSecundaria)
             if (listado)
                 BotonPlano("Volver a mirar el servidor", habilitado = disponible && !ocupada) { r.listar(contrasena) }

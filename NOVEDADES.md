@@ -3,6 +3,20 @@
 Lo que cambió en cada versión. La app lo muestra la primera vez que se abre una versión nueva y siempre desde
 «Novedades» en el menú. Los cambios marcados [Sebastián] solo aparecen en sus equipos.
 
+## 1.18.0 (13/12/2026)
+- El respaldo ya no pide la contraseña del servidor: el celular tiene su propia llave, que solo sirve para guardar y
+  traer SU respaldo (no puede ver ni tocar nada más del servidor). La llave se crea sola la primera vez.
+- Si este celular ya hacía respaldos, la primera vez te va a pedir la contraseña una sola vez más, para confirmar
+  que es el mismo. Después, nunca más.
+- Si cambiás tu nombre o el del celular, el respaldo se frena hasta que le avises a Sebastián: así nunca se
+  mezclan los respaldos de dos celulares.
+- [Sebastián] Igual que Arch-Linux-Manager 4.22.0: clave ed25519 de Dropbear en `files/.ssh/id_respaldo`
+  (`nucleo/ClaveRespaldo`, `logica/AccesoRespaldo`), alta por `POST http://<servidor>:8080/respaldo-alta/` con la huella
+  `android:<ANDROID_ID>` (HTTP sin TLS permitido solo a las dos IP del servidor, `res/xml/red.xml`) o con la contraseña
+  (`respaldo-equipos.py alta --contrasena`). Con la clave: `--rsync-path=respaldo celular` / `raid celular`, rutas
+  relativas a la carpeta de la persona, sin `--protect-args` (comodines escapados con corchetes al leer), y la puerta
+  borra lo de más de 30 días antes de cada respaldo. Con un servidor sin la puerta sigue todo con la contraseña.
+
 ## 1.17.1 (12/12/2026)
 - En Respaldo se ven los dos destinos en el orden en que se copian: primero el RAID de la PC de Sebastián y
   después el servidor. Antes solo se veía la carpeta del servidor.

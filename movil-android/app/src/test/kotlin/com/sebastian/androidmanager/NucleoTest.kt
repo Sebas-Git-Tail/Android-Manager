@@ -6,6 +6,7 @@ package com.sebastian.androidmanager
 import com.sebastian.androidmanager.nucleo.AjustesIni
 import com.sebastian.androidmanager.nucleo.AnalisisMinecraft
 import com.sebastian.androidmanager.nucleo.AnalisisRsync
+import com.sebastian.androidmanager.nucleo.ClaveRespaldo
 import com.sebastian.androidmanager.nucleo.Eleccion
 import com.sebastian.androidmanager.nucleo.HistorialDescargas
 import com.sebastian.androidmanager.nucleo.OfertaVideo
@@ -319,5 +320,52 @@ class NucleoTest {
         assertEquals(listOf("mkv", "mp4", "webm"), OpcionesPistas.TARJETAS.map { it.id })
         assertTrue(OpcionesPistas.TARJETAS[0].recomendado && OpcionesPistas.TARJETAS.drop(1).none { it.recomendado })
         assertTrue(OpcionesPistas.explicacion(0, "", emptyList(), "mp4").startsWith("El archivo queda en MP4"))
+    }
+
+    // ── Clave del celular para los respaldos (la puerta del servidor, respaldo-equipos.py) ──
+    @Test fun claveRespaldoRespuestas() {
+        val r = ClaveRespaldo.leer("ESTADO activo\nEQUIPO android-galaxy-1a2b\nCARPETA celular juan/Galaxy S22 [Juan]\nCARPETA linux juan/Linux\n")
+        assertEquals("activo", r.estado)
+        assertEquals("android-galaxy-1a2b", r.equipo)
+        assertEquals("juan/Galaxy S22 [Juan]", r.carpetas["celular"])
+        assertEquals(ClaveRespaldo.Acceso.Clave, ClaveRespaldo.decidir(r, "juan/Galaxy S22 [Juan]"))
+        assertEquals(ClaveRespaldo.Acceso.CarpetaDistinta, ClaveRespaldo.decidir(r, "juan/Moto"))
+        assertTrue("Avisale a Sebastián" in ClaveRespaldo.textoCarpetaDistinta(r, "juan/Moto"))
+        val p = ClaveRespaldo.leer(listOf("ESTADO pendiente", "EQUIPO android-x-0001", "CARPETA celular juan/Moto", "MOTIVO la carpeta ya existe"))
+        assertEquals(ClaveRespaldo.Acceso.Pendiente, ClaveRespaldo.decidir(p, "juan/Moto"))
+        assertTrue("la carpeta ya existe" in ClaveRespaldo.textoPendiente(p))
+        assertEquals(ClaveRespaldo.Acceso.CarpetaDistinta, ClaveRespaldo.decidir(p, "juan/Otro"))
+        // Activa sin carpeta de celular, error o respuesta rara: hay que pedir el alta
+        assertEquals(ClaveRespaldo.Acceso.FaltaAlta, ClaveRespaldo.decidir(ClaveRespaldo.leer("ESTADO activo\nCARPETA linux juan/Linux"), "juan/Moto"))
+        assertEquals(ClaveRespaldo.Acceso.FaltaAlta, ClaveRespaldo.decidir(ClaveRespaldo.leer("<html>404</html>"), "juan/Moto"))
+        assertEquals("muchos pedidos", ClaveRespaldo.leer("ERROR muchos pedidos").motivo)
+    }
+
+    @Test fun claveRespaldoPedido() {
+        assertEquals(listOf("android:9774d56d682e549c"), ClaveRespaldo.huellas("9774D56D682E549C"))
+        assertEquals(emptyList<String>(), ClaveRespaldo.huellas("0000000000000000"))
+        assertEquals(emptyList<String>(), ClaveRespaldo.huellas("no-es-hex"))
+        assertEquals(emptyList<String>(), ClaveRespaldo.huellas(null))
+        val json = JSONObject(ClaveRespaldo.pedidoAlta("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExample respaldo@android\n",
+            "Galaxy \"S22\"\\", listOf("android:9774d56d682e549c"), "juan/Galaxy S22"))
+        assertEquals("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExample", json.getString("clave"))
+        assertEquals("android", json.getString("plataforma"))
+        assertEquals("Galaxy \"S22\"\\", json.getString("nombre"))
+        assertEquals("android:9774d56d682e549c", json.getJSONArray("huellas").getString(0))
+        assertEquals("juan/Galaxy S22", json.getJSONObject("carpetas").getString("celular"))
+        assertEquals("\"a\\u0001b\"", ClaveRespaldo.json("a\u0001b"))
+    }
+
+    @Test fun claveRespaldoArgumentos() {
+        assertEquals("foto [[]1[]] [*][?].jpg", ClaveRespaldo.escaparComodines("foto [1] *?.jpg"))
+        assertEquals("--backup-dir=Galaxy S22.anteriores/2026-12-13_10-00", ClaveRespaldo.argumentoBackupDir("Galaxy S22", "2026-12-13_10-00"))
+        assertEquals("--rsync-path=respaldo celular", ClaveRespaldo.rsyncPath(false))
+        assertEquals("--rsync-path=raid celular", ClaveRespaldo.rsyncPath(true))
+        assertEquals(listOf("sebastian@1.2.3.4:Moto [[]1[]]", ":Moto [[]1[]].anteriores"),
+            ClaveRespaldo.origenesListado("sebastian@1.2.3.4", "Moto [1]"))
+        assertEquals("Moto/", ClaveRespaldo.origenRestauracion("Moto", "", ""))
+        assertEquals("Moto/DCIM/", ClaveRespaldo.origenRestauracion("Moto", "", "DCIM"))
+        assertEquals("Moto.anteriores/2026-12-01_10-00/Fotos [[]1[]]/",
+            ClaveRespaldo.origenRestauracion("Moto", "2026-12-01_10-00", "Fotos [1]"))
     }
 }

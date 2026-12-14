@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- HTTP sin cifrar solo hacia el servidor de la casa (en la red de casa y por Tailscale, que ya va cifrado): ahí está
+     el alta automática de la clave de respaldo (POST /respaldo-alta/ en el puerto 8080, logica/AccesoRespaldo).
+     Todo lo demás sigue siendo solo HTTPS. -->
+<network-security-config>
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="false">192.168.100.14</domain>
+        <domain includeSubdomains="false">100.101.213.44</domain>
+    </domain-config>
+</network-security-config>

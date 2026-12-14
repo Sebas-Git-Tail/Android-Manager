@@ -10,6 +10,11 @@
 // Desde la 1.17.0 el respaldo va primero al RAID de la PC de Sebastián y después al servidor (ver nucleo/RaidPc): si la
 // PC está apagada o en reposo, el servidor la prende, y al terminar se apaga solo si estaba apagada del todo.
 //
+// Desde la 1.18.0 el celular entra con su propia clave, que solo sirve para su carpeta (ver nucleo/ClaveRespaldo y
+// logica/AccesoRespaldo): la contraseña solo hace falta la primera vez si el servidor lo pide. Con la clave las rutas son
+// relativas a la carpeta de la persona y todo pasa por la puerta del servidor («respaldo celular» / «raid celular»); con
+// la contraseña (servidor viejo) todo sigue como antes.
+//
 // Propiedades: persona, celular, simular (el formulario), destino, ultimoRespaldo, disponible, ocupada, estado,
 // tipoEstado, progreso, destinoRaid, archivo, avisos, cantidadAvisos, restaurando, listado, versiones.
 package com.sebastian.androidmanager.logica
@@ -20,6 +25,7 @@ import com.sebastian.androidmanager.base.Objeto
 import com.sebastian.androidmanager.base.Plataforma
 import com.sebastian.androidmanager.base.Proceso
 import com.sebastian.androidmanager.nucleo.AnalisisRsync
+import com.sebastian.androidmanager.nucleo.ClaveRespaldo
 import com.sebastian.androidmanager.nucleo.RaidPc
 import com.sebastian.androidmanager.nucleo.ResumenSimulacion
 import com.sebastian.comun.red.ConfigServidor
@@ -48,7 +54,10 @@ class Respaldo(private val herramientas: Herramientas) : Objeto("Respaldo") {
 
     private val proceso = Proceso("rsync").apply { cortarEnRetorno = true }
     private var simulando = false        // lo que se eligió al empezar (no cambia a mitad de camino)
-    private var contrasena = ""          // se guarda solo mientras se confirma y se busca el servidor
+    private var contrasena = ""          // se guarda solo mientras se confirma y se busca el servidor (puede ir vacía)
+    private var esperandoConfirmacion = false
+    private val acceso = AccesoRespaldo(herramientas)
+    private var conClave = false         // esta vez entra con la clave del celular (si no, con la contraseña)
     private var resumen = ResumenSimulacion()
     private var errorConexion = ""
     private val avisos = mutableListOf<String>()
@@ -152,6 +161,7 @@ class Respaldo(private val herramientas: Herramientas) : Objeto("Respaldo") {
         cancelar()
         proceso.matar()
         procesoPc.matar()
+        acceso.matar()
     }
 
     private fun ponerTrabajando(valor: Boolean) {
@@ -188,7 +198,8 @@ class Respaldo(private val herramientas: Herramientas) : Objeto("Respaldo") {
         publicarAvisos()
     }
 
-    // Lo que hace falta para cualquier conexión: los nombres de la carpeta y la contraseña
+    // Lo que hace falta para cualquier conexión: los nombres de la carpeta (la contraseña es opcional desde la 1.18.0)
+    @Suppress("UNUSED_PARAMETER")
     private fun revisarNombres(contrasenaEscrita: String): Boolean {
         if (ocupada) return false
         if (!herramientas.respaldoDisponible()) {
@@ -203,11 +214,6 @@ class Respaldo(private val herramientas: Herramientas) : Objeto("Respaldo") {
         if (celular().isEmpty()) {
             ponerEstado("Escribí un nombre para el celular, sin barras, sin empezar con un punto ni terminar en «.anteriores».", ERROR)
             emitir("enfocar", "celular")
-            return false
-        }
-        if (contrasenaEscrita.isEmpty()) {
-            ponerEstado("Escribí la contraseña SSH del servidor.", ERROR)
-            emitir("enfocar", "contrasena")
             return false
         }
         return true
@@ -228,6 +234,7 @@ class Respaldo(private val herramientas: Herramientas) : Objeto("Respaldo") {
         if (!simulando && Ajustes.texto(Ajustes.RESPALDO_DESTINO_CONFIRMADO) != rutaEnServidor()) {
             // Por --delete, respaldar en la carpeta equivocada borraría lo que haya allí: se pregunta cada vez que el
             // destino cambia (la primera vez incluida). Respuesta: confirmarDestino()
+            esperandoConfirmacion = true
             emitir("pedirConfirmacion", rutaEnServidor())
             return
         }
@@ -235,7 +242,8 @@ class Respaldo(private val herramientas: Herramientas) : Objeto("Respaldo") {
     }
 
     fun confirmarDestino(aceptado: Boolean) {
-        if (ocupada || contrasena.isEmpty() || modo != Modo.Respaldar) return
+        if (ocupada || !esperandoConfirmacion || modo != Modo.Respaldar) return
+        esperandoConfirmacion = false
         if (!aceptado) {
             contrasena = ""
             return
@@ -271,24 +279,55 @@ class Respaldo(private val herramientas: Herramientas) : Objeto("Respaldo") {
                 ponerTrabajando(false)
             } else {
                 servidorActual = servidor
-                // Un respaldo de verdad va primero al RAID de la PC (una simulación o restaurar, solo con el servidor)
-                if (modo == Modo.Respaldar && !simulando) prenderPc(servidor) else copiar(servidor)
+                revisarAcceso(servidor)
             }
         }
     }
 
-    private fun conectarPc(servidor: String, comando: String) {
+    // La clave del celular (o la contraseña, si el servidor todavía no tiene la puerta): ver AccesoRespaldo
+    private fun revisarAcceso(servidor: String) {
+        ponerEstado("Revisando la clave del celular en el servidor…")
+        acceso.preparar(servidor, ClaveRespaldo.carpeta(persona(), celular()), celular(), contrasena) { resultado, mensaje, enfocar ->
+            when (resultado) {
+                AccesoRespaldo.Resultado.Clave, AccesoRespaldo.Resultado.Contrasena -> {
+                    conClave = resultado == AccesoRespaldo.Resultado.Clave
+                    if (!conClave) anotar("El servidor todavía no tiene las claves de los equipos: se usa la contraseña.")
+                    // Un respaldo de verdad va primero al RAID de la PC (una simulación o restaurar, solo con el servidor)
+                    if (modo == Modo.Respaldar && !simulando) prenderPc(servidor) else copiar(servidor)
+                }
+                AccesoRespaldo.Resultado.Cancelado -> {
+                    contrasena = ""
+                    ponerProgreso(-1, "")
+                    ponerEstado(textoCancelado())
+                    ponerTrabajando(false)
+                }
+                AccesoRespaldo.Resultado.Error -> {
+                    contrasena = ""
+                    ponerProgreso(-1, "")
+                    ponerEstado(mensaje, ERROR)
+                    ponerTrabajando(false)
+                    if (enfocar) emitir("enfocar", "contrasena")
+                }
+            }
+        }
+    }
+
+    // comando: el script (con la contraseña) o la acción de la puerta (con la clave)
+    private fun conectarPc(servidor: String, comando: String, accionPuerta: String) {
         BuscarServidor.escribirHuellas(herramientas.datos)
         lineasPc.clear()
-        procesoPc.iniciar(herramientas.dbclient(), listOf("-T", "${ConfigServidor.usuario}@$servidor", comando),
-            herramientas.ambiente() + ("DROPBEAR_PASSWORD" to contrasena))
+        if (conClave)
+            procesoPc.iniciar(herramientas.dbclient(), acceso.argumentosPuerta(servidor, accionPuerta), herramientas.ambiente())
+        else
+            procesoPc.iniciar(herramientas.dbclient(), listOf("-T", "${ConfigServidor.usuario}@$servidor", comando),
+                herramientas.ambiente() + ("DROPBEAR_PASSWORD" to contrasena))
     }
 
     private fun prenderPc(servidor: String) {
         fase = Fase.Prender
         ponerProgreso(-1, "")
         ponerEstado("Buscando la PC de Sebastián para respaldar también en su RAID (si está apagada o en reposo, se prende; puede tardar un par de minutos)…")
-        conectarPc(servidor, RaidPc.PRENDER)
+        conectarPc(servidor, RaidPc.PRENDER, "pc-prender")
     }
 
     private fun terminoPc(codigo: Int, porSenal: Boolean) {
@@ -344,7 +383,7 @@ class Respaldo(private val herramientas: Herramientas) : Objeto("Respaldo") {
         }
         // dbclient toma la contraseña de esta variable: no aparece en la lista de procesos
         // (la contraseña se borra al terminar todo: un respaldo la usa para la PC, el RAID y el servidor)
-        val variables = herramientas.ambiente() + ("DROPBEAR_PASSWORD" to contrasena)
+        val variables = if (conClave) herramientas.ambiente() else herramientas.ambiente() + ("DROPBEAR_PASSWORD" to contrasena)
         proceso.iniciar(herramientas.rsync(), argumentos, variables)
     }
 
@@ -353,6 +392,7 @@ class Respaldo(private val herramientas: Herramientas) : Objeto("Respaldo") {
     private fun argumentosRespaldo(servidor: String, raid: Boolean = false): List<String> {
         val ahora = momentoRespaldo    // la misma hora para la carpeta y el aviso (y para el RAID y el servidor)
         versionNueva = AnalisisRsync.nombreVersion(ahora)
+        if (conClave) return argumentosRespaldoClave(servidor, raid)
         val argumentos = mutableListOf(
             "-ah", "--info=progress2,name1,backup1",
             // sin esto, rsync escribe las tildes de los nombres como \#303\#261
@@ -381,14 +421,43 @@ class Respaldo(private val herramientas: Herramientas) : Objeto("Respaldo") {
         return argumentos
     }
 
+    // Con la clave: lo mismo, pero rsync del servidor es la puerta (encerrada en la carpeta de la persona, así que el
+    // destino es relativo a ella). Sin --protect-args: rsync 3.2.4+ ya pasa los nombres escapados y la puerta lo rechaza.
+    // La limpieza de 30 días la hace la puerta antes de cada respaldo.
+    private fun argumentosRespaldoClave(servidor: String, raid: Boolean): List<String> {
+        val argumentos = mutableListOf(
+            "-ah", "--info=progress2,name1,backup1", "-8",
+            "-e", acceso.comandoRsync(),
+            "--mkpath",
+            "--exclude", "Android/obb",
+            "--exclude", "Android/data",
+            "--delete",
+            "--backup", ClaveRespaldo.argumentoBackupDir(celular(), versionNueva),
+            ClaveRespaldo.rsyncPath(raid),
+        )
+        if (simulando) argumentos += listOf("--dry-run", "--itemize-changes", "--stats", "--info=del1")
+        argumentos += listOf(ORIGEN, "${ConfigServidor.usuario}@$servidor:${celular()}/")
+        return argumentos
+    }
+
     // Solo las carpetas de primer nivel del respaldo y de cada versión de «anteriores» (no los archivos)
     private fun argumentosListado(servidor: String) =
-        listOf("--list-only", "-r", "-8", "-e", herramientas.dbclient(), "--protect-args") +
-            AnalisisRsync.filtrosListado(celular()) + "${ConfigServidor.usuario}@$servidor:${carpetaPersona()}"
+        if (conClave)
+            listOf("--list-only", "-r", "-8", "-e", acceso.comandoRsync(), ClaveRespaldo.rsyncPath(false)) +
+                AnalisisRsync.filtrosListado(celular()) + ClaveRespaldo.origenesListado("${ConfigServidor.usuario}@$servidor", celular())
+        else
+            listOf("--list-only", "-r", "-8", "-e", herramientas.dbclient(), "--protect-args") +
+                AnalisisRsync.filtrosListado(celular()) + "${ConfigServidor.usuario}@$servidor:${carpetaPersona()}"
 
     // Del servidor al celular, sin --delete: no se borra nada del celular, y --update no pisa lo que acá sea más nuevo.
     // Sin -a: en /sdcard no se pueden poner dueños ni permisos (daría «algunos archivos fallaron»)
     private fun argumentosRestauracion(servidor: String): List<String> {
+        if (conClave) {
+            val destino = if (restaurarCarpeta.isEmpty()) ORIGEN else "$ORIGEN$restaurarCarpeta/"
+            return listOf("-rth", "--update", "--info=progress2,name1", "-8", "-e", acceso.comandoRsync(), ClaveRespaldo.rsyncPath(false),
+                "--exclude", "Android/obb", "--exclude", "Android/data",
+                "${ConfigServidor.usuario}@$servidor:" + ClaveRespaldo.origenRestauracion(celular(), restaurarVersion, restaurarCarpeta), destino)
+        }
         var origen = if (restaurarVersion.isEmpty()) rutaEnServidor()
                      else carpetaPersona() + AnalisisRsync.carpetaAnteriores(celular()) + "/" + restaurarVersion + "/"
         var destino = ORIGEN
@@ -460,6 +529,7 @@ class Respaldo(private val herramientas: Herramientas) : Objeto("Respaldo") {
         cancelado = true
         ponerEstado("Cancelando…")
         proceso.terminar()
+        acceso.cancelar()
         if (fase == Fase.Prender) procesoPc.terminar()
     }
 
@@ -479,6 +549,14 @@ class Respaldo(private val herramientas: Herramientas) : Objeto("Respaldo") {
                 }
             }
             linea.startsWith("IO error") -> anotar(linea)
+            // La puerta del servidor rechazó el pedido (o el celular espera aprobación): el motivo va a los avisos
+            linea.startsWith("respaldo-equipos:") || linea.startsWith("PENDIENTE ") -> {
+                errorConexion = linea
+                anotar(linea)
+            }
+            // rrsync del servidor (con la clave): p. ej. «/usr/bin/rrsync error: … No such file or directory» si el celular
+            // todavía no respaldó nunca (terminarTodo lo busca en los avisos)
+            "rrsync error" in linea -> anotar(linea)
             linea.startsWith("rsync") -> {
                 if ("(0 bytes received so far)" in linea) sinDatos = true
                 anotar(linea)
@@ -514,7 +592,7 @@ class Respaldo(private val herramientas: Herramientas) : Objeto("Respaldo") {
             fase = Fase.Apagar
             ponerProgreso(-1, "")
             ponerEstado("Apagando la PC de Sebastián (estaba apagada antes del respaldo)…")
-            conectarPc(servidorActual, RaidPc.APAGAR)
+            conectarPc(servidorActual, RaidPc.APAGAR, "pc-apagar")
             return
         }
         terminarTodo(codigo, porSenal)
@@ -529,10 +607,14 @@ class Respaldo(private val herramientas: Herramientas) : Objeto("Respaldo") {
         // Tras varias contraseñas malas OpenSSH corta con «Disconnect received», antes de que llegue ningún dato de
         // rsync. Si corta en medio de la copia, en cambio, no es por la contraseña.
         val huellaDistinta = "Host key verification" in errorConexion || errorConexion.contains("host key", ignoreCase = true)
-        val contrasenaMala = errorConexion.contains("auth", ignoreCase = true) || errorConexion.contains("password", ignoreCase = true) ||
-            (sinDatos && "Disconnect received" in errorConexion)
-        // «No such file or directory» al entrar a la carpeta de la persona: todavía no respaldó nunca
-        val sinCarpeta = modo == Modo.Listar && codigo == 23 && "change_dir" in avisos.joinToString("\n")
+        val contrasenaMala = !conClave && (errorConexion.contains("auth", ignoreCase = true) || errorConexion.contains("password", ignoreCase = true) ||
+            (sinDatos && "Disconnect received" in errorConexion))
+        val rechazada = errorConexion.startsWith("respaldo-equipos:") || errorConexion.startsWith("PENDIENTE ")
+        // «No such file or directory» al entrar a la carpeta de la persona: todavía no respaldó nunca (con la clave, la
+        // puerta corta con ese mensaje porque la carpeta del celular no existe)
+        val todosLosAvisos = avisos.joinToString("\n")
+        val sinCarpeta = modo == Modo.Listar && ((codigo == 23 && "change_dir" in todosLosAvisos) ||
+            (conClave && "No such file" in todosLosAvisos))
         when {
             cancelado || porSenal -> {
                 ponerProgreso(-1, "")
@@ -568,6 +650,10 @@ class Respaldo(private val herramientas: Herramientas) : Objeto("Respaldo") {
                 ponerProgreso(-1, "")
                 ponerEstado("Del otro lado contestó un equipo que no es el servidor (la huella no coincide). No se mandó la " +
                     "contraseña. Si el servidor se reinstaló, hace falta una versión nueva del programa.", ERROR)
+            }
+            rechazada -> {
+                ponerProgreso(-1, "")
+                ponerEstado("El servidor no dejó hacer esto con la clave del celular (ver los avisos). Avisale a Sebastián.", ERROR)
             }
             contrasenaMala -> {
                 ponerProgreso(-1, "")

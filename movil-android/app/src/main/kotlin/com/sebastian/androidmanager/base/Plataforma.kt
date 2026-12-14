@@ -33,6 +33,10 @@ object Plataforma {
         return if (!nombre.isNullOrEmpty()) nombre else Build.MODEL
     }
 
+    /** El ANDROID_ID (por app y por clave de firma; cambia si se restablece el celular): la huella del alta de respaldos. */
+    fun idEquipo(): String =
+        runCatching { Settings.Secure.getString(contexto.contentResolver, Settings.Secure.ANDROID_ID) }.getOrNull() ?: ""
+
     /** Que la galería y los reproductores vean el archivo (o dejen de verlo, si se borró). */
     fun avisarArchivoNuevo(ruta: String) {
         MediaScannerConnection.scanFile(contexto, arrayOf(ruta), null, null)

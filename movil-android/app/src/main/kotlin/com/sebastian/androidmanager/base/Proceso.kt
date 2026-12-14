@@ -83,8 +83,12 @@ class Proceso(private val etiqueta: String) {
 
     val corriendo get() = proceso != null
 
-    /** Empieza el programa. Falso (y avisa con [alFallarInicio]) si no se pudo. */
-    fun iniciar(programa: String, argumentos: List<String>, ambiente: Map<String, String>, carpeta: File? = null): Boolean {
+    /**
+     * Empieza el programa. Falso (y avisa con [alFallarInicio]) si no se pudo. [entrada], si viene, se le escribe por la
+     * entrada estándar (el pedido de alta de la clave de respaldo); si no, la entrada se cierra enseguida.
+     */
+    fun iniciar(programa: String, argumentos: List<String>, ambiente: Map<String, String>, carpeta: File? = null,
+                entrada: ByteArray? = null): Boolean {
         if (proceso != null) return false
         val estaVuelta = ++vuelta
         salida = ByteArray(0)
@@ -108,7 +112,8 @@ class Proceso(private val etiqueta: String) {
             return false
         }
         proceso = p
-        p.outputStream.close()
+        if (entrada == null) p.outputStream.close()
+        else Thread({ runCatching { p.outputStream.use { it.write(entrada) } } }, "$etiqueta-entrada").start()
         val juntar = juntarSalida
         val enRetorno = cortarEnRetorno
         val lectorSalida = Thread({ leer(p.inputStream, estaVuelta, juntar, enRetorno) }, "$etiqueta-salida")
