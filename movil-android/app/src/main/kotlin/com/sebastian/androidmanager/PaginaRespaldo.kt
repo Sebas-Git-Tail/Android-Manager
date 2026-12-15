@@ -78,7 +78,7 @@ fun PaginaRespaldo() {
     Hoja {
         // ── Qué hace ──
         Recuadro(c.azulSuave) {
-            // Primero al RAID de la PC de Sebastián y después al servidor (desde la 1.17.0; ver nucleo/RaidPc)
+            // Al RAID de la PC de Sebastián y al servidor (desde la 1.17.0; el orden, en nucleo/PasosRespaldo)
             Text("Copia el almacenamiento interno primero al RAID de la PC de Sebastián y después al servidor" +
                     if (destino.isNotEmpty()) ":" else ", a la carpeta de la persona.",
                 color = c.tinta)
@@ -86,6 +86,9 @@ fun PaginaRespaldo() {
                 if (destinoRaid.isNotEmpty()) Text("1.º RAID de la PC: $destinoRaid", fontSize = 13.sp, color = c.azul)
                 Text((if (destinoRaid.isNotEmpty()) "2.º Servidor: " else "Servidor: ") + destino, fontSize = 13.sp, color = c.azul)
             }
+            if (destinoRaid.isNotEmpty())
+                Text("Si la PC está apagada, empieza por el servidor y la segunda copia se hace cuando se prende.",
+                    fontSize = 13.sp, color = c.tintaSecundaria)
             Text("Sin Android/data ni Android/obb. Lo que borraste del celular también sale del respaldo, pero queda guardado 30 días aparte («anteriores»), por si hace falta.",
                 fontSize = 13.sp, color = c.tintaSecundaria)
             FilaCentrada {

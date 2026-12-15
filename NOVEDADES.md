@@ -3,6 +3,15 @@
 Lo que cambió en cada versión. La app lo muestra la primera vez que se abre una versión nueva y siempre desde
 «Novedades» en el menú. Los cambios marcados [Sebastián] solo aparecen en sus equipos.
 
+## 1.18.1 (15/12/2026)
+- Arreglado: si la PC de Sebastián estaba apagada, el respaldo esperaba varios minutos antes de empezar. Ahora
+  empieza enseguida en el servidor y la segunda copia se hace después, cuando la PC se prende.
+- Cuando tu respaldo ya está guardado en el servidor, te lo avisa. Si no querés esperar la segunda copia, podés
+  cancelar sin perder nada: queda anotado como hecho.
+- [Sebastián] Igual que Arch-Linux-Manager 4.24.1. El orden lo decide `nucleo/PasosRespaldo` (con pruebas): si
+  pc-prender no contesta en 12 s, servidor → RAID. Si se cancela mientras la PC se prende, la app sigue viva con su
+  notificación hasta apagarla (solo si estaba apagada).
+
 ## 1.18.0 (13/12/2026)
 - El respaldo ya no pide la contraseña del servidor: el celular tiene su propia llave, que solo sirve para guardar y
   traer SU respaldo (no puede ver ni tocar nada más del servidor). La llave se crea sola la primera vez.

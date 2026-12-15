@@ -7,6 +7,7 @@
 //    (--protect-args), no por los dos shells;
 //  - apagar-pc.sh --esperar-respaldos la apaga al final, SOLO si este respaldo la prendió estando apagada del todo. Ese
 //    script además no la apaga si alguien la usa, y si otro equipo sigue respaldando espera a que termine.
+// El orden (RAID o servidor primero) lo decide PasosRespaldo: si la PC tarda en contestar, primero el servidor.
 // Si la PC no aparece o la copia al RAID falla, el respaldo se hace igual en el servidor: la PC copia los respaldos del
 // servidor a su RAID todos los días, así que se pone al día sola.
 package com.sebastian.androidmanager.nucleo
@@ -38,7 +39,7 @@ object RaidPc {
         Estado.Prendida -> "La PC de Sebastián estaba apagada: se prendió y se apaga cuando termine el respaldo."
         Estado.YaPrendida -> "La PC de Sebastián ya estaba prendida: queda prendida."
         Estado.Despertada -> "La PC de Sebastián estaba en reposo: se despertó y queda prendida."
-        Estado.SinRespuesta -> "No se pudo prender la PC de Sebastián: esta vez se respalda solo en el servidor (el RAID se pone al día solo, más tarde)."
+        Estado.SinRespuesta -> "No se pudo prender la PC de Sebastián: esta vez el respaldo queda solo en el servidor (el RAID se pone al día solo, más tarde)."
     }
 
     /** La misma ruta del servidor, pero en el RAID: <carpetaRespaldos>juan/Moto/ → /mnt/raid/Respaldos/Servidor/juan/Moto/. */

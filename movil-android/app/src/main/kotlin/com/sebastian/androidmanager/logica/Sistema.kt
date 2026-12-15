@@ -47,6 +47,7 @@ class Sistema(
             if (!respaldo.ocupada) tareaTerminada(respaldo)
         }
         respaldo.alCambiarProgreso = cambioProgreso
+        respaldo.alSoltarPc = { actualizarServicio() }
     }
 
     /** La interfaz avisa cuando la app pasa a primer plano o a segundo plano. */
@@ -81,8 +82,9 @@ class Sistema(
     // Una tarea sigue aunque se vuelva a la portada o se cambie de app: el servicio en primer plano (con su notificación)
     // evita que Android cierre la app mientras tanto
     private fun actualizarServicio() {
-        val tarea = hayTarea
-        this["hayTarea"] = tarea
+        this["hayTarea"] = hayTarea
+        // También mientras falta apagar la PC de un respaldo que se canceló (son un par de minutos)
+        val tarea = hayTarea || respaldo.esperandoPc
         if (tarea == hayTareaAntes) return
         hayTareaAntes = tarea
         if (tarea) {
@@ -119,6 +121,8 @@ class Sistema(
             ServicioTarea.actualizar(Plataforma.contexto, if (d.musica) "Música" else "Videos", texto, d.progresoArchivo)
             return
         }
+        if (respaldo.esperandoPc)
+            ServicioTarea.actualizar(Plataforma.contexto, "Respaldo", "Esperando para apagar la PC de Sebastián…", -1)
     }
 
     // Si la app no está a la vista, queda un aviso con cómo terminó (el texto de estado ya está puesto un instante

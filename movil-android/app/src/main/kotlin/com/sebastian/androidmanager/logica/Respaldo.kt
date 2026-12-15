@@ -8,7 +8,8 @@
 // celular ni pisa lo que allá sea más nuevo (--update).
 //
 // Desde la 1.17.0 el respaldo va primero al RAID de la PC de Sebastián y después al servidor (ver nucleo/RaidPc): si la
-// PC está apagada o en reposo, el servidor la prende, y al terminar se apaga solo si estaba apagada del todo.
+// PC está apagada o en reposo, el servidor la prende, y al terminar se apaga solo si estaba apagada del todo. Desde la
+// 1.18.1, si la PC tarda en contestar va primero al servidor y después al RAID (ver nucleo/PasosRespaldo).
 //
 // Desde la 1.18.0 el celular entra con su propia clave, que solo sirve para su carpeta (ver nucleo/ClaveRespaldo y
 // logica/AccesoRespaldo): la contraseña solo hace falta la primera vez si el servidor lo pide. Con la clave las rutas son
@@ -24,8 +25,11 @@ import com.sebastian.androidmanager.base.Ajustes
 import com.sebastian.androidmanager.base.Objeto
 import com.sebastian.androidmanager.base.Plataforma
 import com.sebastian.androidmanager.base.Proceso
+import com.sebastian.androidmanager.base.Temporizador
 import com.sebastian.androidmanager.nucleo.AnalisisRsync
 import com.sebastian.androidmanager.nucleo.ClaveRespaldo
+import com.sebastian.androidmanager.nucleo.PasosRespaldo
+import com.sebastian.androidmanager.nucleo.PasosRespaldo.Paso
 import com.sebastian.androidmanager.nucleo.RaidPc
 import com.sebastian.androidmanager.nucleo.ResumenSimulacion
 import com.sebastian.comun.red.ConfigServidor
@@ -36,6 +40,7 @@ class Respaldo(private val herramientas: Herramientas) : Objeto("Respaldo") {
     companion object {
         private const val DIAS_RECORDATORIO = 7
         private const val ORIGEN = "/sdcard/"
+        private const val ESPERA_PC_MS = 12_000L    // si la PC no contesta en este tiempo, se empieza por el servidor
         const val INFO = 0
         const val EXITO = 1
         const val ERROR = 2
@@ -46,11 +51,11 @@ class Respaldo(private val herramientas: Herramientas) : Objeto("Respaldo") {
     }
 
     private enum class Modo { Respaldar, Listar, Restaurar }
-    // Pasos de un respaldo: prender la PC, copiar al RAID, copiar al servidor y apagar la PC (si corresponde)
-    private enum class Fase { Prender, Raid, Servidor, Apagar }
 
     var alCambiarOcupada: (() -> Unit)? = null
     var alCambiarProgreso: (() -> Unit)? = null
+    /** Ya no queda ningún pedido sobre la PC de un respaldo terminado (ver [esperandoPc]). */
+    var alSoltarPc: (() -> Unit)? = null
 
     private val proceso = Proceso("rsync").apply { cortarEnRetorno = true }
     private var simulando = false        // lo que se eligió al empezar (no cambia a mitad de camino)
@@ -71,16 +76,24 @@ class Respaldo(private val herramientas: Herramientas) : Objeto("Respaldo") {
     private var restaurarVersion = ""
     private var restaurarCarpeta = ""
     private var restaurados = 0
-    private var fase = Fase.Servidor
-    private val procesoPc = Proceso("pc")   // prender-pc.sh y apagar-pc.sh en el servidor (con la misma contraseña)
-    private val lineasPc = mutableListOf<String>()
-    private var estadoPc = RaidPc.Estado.SinRespuesta
+    private var pasos = PasosRespaldo(conPc = false, hayRutaRaid = false)
+    private var pc: ConexionPc? = null      // la de este respaldo
+    private val pcSueltas = mutableListOf<ConexionPc>()   // de respaldos ya terminados, que todavía esperan a la PC
+    private val esperaPc = Temporizador(ESPERA_PC_MS) {
+        pasos.pcTarda()?.let {
+            anotar("La PC de Sebastián está apagada o en reposo: se está prendiendo. Mientras tanto se respalda en el servidor.")
+            seguir(it)
+        }
+    }
+    private var apagadoHeredado = false     // la PC la prendió un respaldo anterior y la apaga el que está en curso
     private var servidorActual = ""
-    private var finalPendiente: Pair<Int, Boolean>? = null   // cómo terminó la copia, mientras se apaga la PC
+    private var ultimaCopia = 0 to false    // cómo terminó la última copia: código y si se cortó
     // La misma fecha para «anteriores» en el RAID y en el servidor (si no, la copia diaria al RAID las ve distintas)
     private var momentoRespaldo = LocalDateTime.now()
 
     val ocupada get() = bool("ocupada")
+    /** El respaldo terminó, pero falta apagar la PC que se estaba prendiendo: la app tiene que seguir viva. */
+    val esperandoPc get() = pcSueltas.isNotEmpty()
     val estado get() = texto("estado")
     val tipoEstado get() = entero("tipoEstado")
     val progreso get() = entero("progreso", -1)
@@ -111,11 +124,9 @@ class Respaldo(private val herramientas: Herramientas) : Objeto("Respaldo") {
             contrasena = ""
             ponerEstado("No se pudo ejecutar rsync: $error", ERROR)
             ponerProgreso(-1, "")
+            soltarPc()
             ponerTrabajando(false)
         }
-        procesoPc.alRenglon = { lineasPc += it.trim() }
-        procesoPc.alTerminar = { codigo, porSenal -> terminoPc(codigo, porSenal) }
-        procesoPc.alFallarInicio = { terminoPc(-1, false) }
     }
 
     override fun alEscribir(clave: String, valor: Any?) {
@@ -160,7 +171,8 @@ class Respaldo(private val herramientas: Herramientas) : Objeto("Respaldo") {
     fun cortarAlSalir() {
         cancelar()
         proceso.matar()
-        procesoPc.matar()
+        pc?.proceso?.matar()
+        for (suelta in pcSueltas) suelta.proceso.matar()
         acceso.matar()
     }
 
@@ -260,9 +272,8 @@ class Respaldo(private val herramientas: Herramientas) : Objeto("Respaldo") {
         anterioresMovidos = 0
         restaurados = 0
         lineasListado.clear()
-        estadoPc = RaidPc.Estado.SinRespuesta
-        fase = Fase.Servidor
-        finalPendiente = null
+        pasos = PasosRespaldo(conPc = false, hayRutaRaid = false)
+        ultimaCopia = 0 to false
         momentoRespaldo = LocalDateTime.now()
         resumen = ResumenSimulacion()
         avisos.clear()
@@ -292,7 +303,7 @@ class Respaldo(private val herramientas: Herramientas) : Objeto("Respaldo") {
                 AccesoRespaldo.Resultado.Clave, AccesoRespaldo.Resultado.Contrasena -> {
                     conClave = resultado == AccesoRespaldo.Resultado.Clave
                     if (!conClave) anotar("El servidor todavía no tiene las claves de los equipos: se usa la contraseña.")
-                    // Un respaldo de verdad va primero al RAID de la PC (una simulación o restaurar, solo con el servidor)
+                    // Un respaldo de verdad va también al RAID de la PC (una simulación o restaurar, solo con el servidor)
                     if (modo == Modo.Respaldar && !simulando) prenderPc(servidor) else copiar(servidor)
                 }
                 AccesoRespaldo.Resultado.Cancelado -> {
@@ -312,45 +323,105 @@ class Respaldo(private val herramientas: Herramientas) : Objeto("Respaldo") {
         }
     }
 
-    // comando: el script (con la contraseña) o la acción de la puerta (con la clave)
-    private fun conectarPc(servidor: String, comando: String, accionPuerta: String) {
-        BuscarServidor.escribirHuellas(herramientas.datos)
-        lineasPc.clear()
-        if (conClave)
-            procesoPc.iniciar(herramientas.dbclient(), acceso.argumentosPuerta(servidor, accionPuerta), herramientas.ambiente())
-        else
-            procesoPc.iniciar(herramientas.dbclient(), listOf("-T", "${ConfigServidor.usuario}@$servidor", comando),
-                herramientas.ambiente() + ("DROPBEAR_PASSWORD" to contrasena))
+    /** Los pedidos sobre la PC (prenderla, apagarla), que hace el servidor: corren aparte de la copia. */
+    private inner class ConexionPc(private val servidor: String, private val clave: Boolean, private var contrasena: String) {
+        val proceso = Proceso("pc")
+
+        // comando: el script (con la contraseña) o la acción de la puerta (con la clave)
+        fun pedir(comando: String, accionPuerta: String, alTerminar: (Int, List<String>) -> Unit) {
+            val lineas = mutableListOf<String>()
+            proceso.alRenglon = { lineas += it.trim() }
+            proceso.alTerminar = { codigo, _ -> alTerminar(codigo, lineas) }
+            proceso.alFallarInicio = { alTerminar(-1, lineas) }
+            BuscarServidor.escribirHuellas(herramientas.datos)
+            if (clave)
+                proceso.iniciar(herramientas.dbclient(), acceso.argumentosPuerta(servidor, accionPuerta), herramientas.ambiente())
+            else
+                proceso.iniciar(herramientas.dbclient(), listOf("-T", "${ConfigServidor.usuario}@$servidor", comando),
+                    herramientas.ambiente() + ("DROPBEAR_PASSWORD" to contrasena))
+        }
+
+        fun olvidar() {
+            contrasena = ""
+        }
     }
 
     private fun prenderPc(servidor: String) {
-        fase = Fase.Prender
+        pasos = PasosRespaldo(conPc = true, hayRutaRaid = RaidPc.rutaEnRaid(rutaEnServidor(), ConfigServidor.carpetaRespaldos).isNotEmpty())
         ponerProgreso(-1, "")
-        ponerEstado("Buscando la PC de Sebastián para respaldar también en su RAID (si está apagada o en reposo, se prende; puede tardar un par de minutos)…")
-        conectarPc(servidor, RaidPc.PRENDER, "pc-prender")
+        ponerEstado("Buscando la PC de Sebastián para respaldar también en su RAID…")
+        if (apagadoHeredado) pasos.heredarApagado()
+        apagadoHeredado = false
+        val esta = ConexionPc(servidor, conClave, contrasena)
+        pc = esta
+        esta.pedir(RaidPc.PRENDER, "pc-prender") { _, lineas ->
+            val estado = RaidPc.estado(lineas)
+            if (esta === pc) {
+                esperaPc.parar()
+                anotar(RaidPc.aviso(estado))
+                pasos.pcContesto(estado)?.let { seguir(it) }
+            } else {
+                contestoTarde(esta, estado)
+            }
+        }
+        esperaPc.empezar()
     }
 
-    private fun terminoPc(codigo: Int, porSenal: Boolean) {
-        when (fase) {
-            Fase.Prender -> {
-                if (cancelado || porSenal) {
-                    terminarTodo(130, true)
-                    return
-                }
-                estadoPc = RaidPc.estado(lineasPc)
-                anotar(RaidPc.aviso(estadoPc))
-                fase = if (RaidPc.hayRaid(estadoPc) && RaidPc.rutaEnRaid(rutaEnServidor(), ConfigServidor.carpetaRespaldos).isNotEmpty())
-                    Fase.Raid else Fase.Servidor
+    // El respaldo terminó. Si la PC todavía se está prendiendo, su pedido sigue aparte para poder apagarla cuando aparezca.
+    private fun soltarPc() {
+        esperaPc.parar()
+        val esta = pc ?: return
+        pc = null
+        if (pasos.pcEnCamino) pcSueltas += esta else esta.olvidar()
+    }
+
+    // La PC se prendió por un respaldo que ya terminó (se canceló la espera): no tiene que quedar prendida. Si hay otro
+    // respaldo en curso que también la usa, la apaga ese cuando termine.
+    private fun contestoTarde(cual: ConexionPc, estado: RaidPc.Estado) {
+        val listo = {
+            cual.olvidar()
+            pcSueltas -= cual
+            alSoltarPc?.invoke()
+        }
+        when {
+            !RaidPc.seApaga(estado) -> listo()
+            pc != null -> {
+                pasos.heredarApagado()
+                listo()
+            }
+            // Otro respaldo recién empezado que todavía no llegó a la PC: la apaga ese
+            ocupada && modo == Modo.Respaldar && !simulando -> {
+                apagadoHeredado = true
+                listo()
+            }
+            else -> cual.pedir(RaidPc.APAGAR, "pc-apagar") { _, _ -> listo() }
+        }
+    }
+
+    private fun seguir(paso: Paso) {
+        when (paso) {
+            Paso.BuscarPc -> {}
+            Paso.Raid, Paso.Servidor -> {
+                errorConexion = ""
+                sinDatos = false
                 ponerProgreso(0, "")
                 copiar(servidorActual)
             }
-            Fase.Apagar -> {
-                for (linea in RaidPc.avisosApagado(codigo, lineasPc)) anotar(linea)
-                val (c, s) = finalPendiente ?: (0 to false)
-                finalPendiente = null
-                terminarTodo(c, s)
+            Paso.EsperarPc -> {
+                ponerProgreso(-1, "")
+                ponerEstado("Tu respaldo ya está guardado en el servidor. Falta la segunda copia, en la PC de Sebastián, que se está " +
+                    "prendiendo. Si no querés esperar, podés cancelar sin perder nada.")
             }
-            else -> {}
+            Paso.ApagarPc -> {
+                // Si este respaldo prendió la PC estando apagada, se apaga antes de dar el resultado (pase lo que pase)
+                ponerProgreso(-1, "")
+                ponerEstado("Apagando la PC de Sebastián (estaba apagada antes del respaldo)…")
+                pc?.pedir(RaidPc.APAGAR, "pc-apagar") { codigo, lineas ->
+                    for (linea in RaidPc.avisosApagado(codigo, lineas)) anotar(linea)
+                    seguir(pasos.terminoApagado())
+                } ?: seguir(pasos.terminoApagado())
+            }
+            Paso.Fin -> terminarTodo()
         }
     }
 
@@ -360,13 +431,13 @@ class Respaldo(private val herramientas: Herramientas) : Objeto("Respaldo") {
             anotar("Conectando por Tailscale ($servidor).")
         val argumentos = when (modo) {
             Modo.Respaldar -> {
-                val raid = fase == Fase.Raid
+                val raid = pasos.paso == Paso.Raid
                 val destino = if (raid) RaidPc.rutaEnRaid(rutaEnServidor(), ConfigServidor.carpetaRespaldos) else rutaEnServidor()
                 anotar("$ORIGEN → " + (if (raid) "RAID de la PC: " else "$servidor:") + destino)
                 ponerEstado(when {
                     simulando -> "Simulando el respaldo (no cambia nada)…"
                     raid -> "Respaldando en el RAID de la PC…"
-                    RaidPc.hayRaid(estadoPc) -> "Respaldando en el servidor…"
+                    pasos.pcEnCamino || RaidPc.hayRaid(pasos.estadoPc) -> "Respaldando en el servidor…"
                     else -> "Respaldando…"
                 })
                 argumentosRespaldo(servidor, raid)
@@ -530,7 +601,7 @@ class Respaldo(private val herramientas: Herramientas) : Objeto("Respaldo") {
         ponerEstado("Cancelando…")
         proceso.terminar()
         acceso.cancelar()
-        if (fase == Fase.Prender) procesoPc.terminar()
+        pasos.cancelar()?.let { seguir(it) }    // solo se esperaba a la PC: no hay ninguna copia que cortar
     }
 
     private fun procesarLinea(linea: String) {
@@ -562,7 +633,7 @@ class Respaldo(private val herramientas: Herramientas) : Objeto("Respaldo") {
                 anotar(linea)
             }
             modo == Modo.Listar -> lineasListado += linea
-            AnalisisRsync.esPasoAAnteriores(linea) -> anterioresMovidos++
+            AnalisisRsync.esPasoAAnteriores(linea) -> if (pasos.paso != Paso.Raid) anterioresMovidos++   // se cuentan los del servidor
             simulando -> {}     // el resto son las estadísticas de rsync, que no son nombres de archivo
             !AnalisisRsync.esEncabezado(linea) && !linea.startsWith("(new) backup_dir") && !linea.startsWith("created ") &&
                 !linea.startsWith("deleting ") -> {
@@ -573,32 +644,30 @@ class Respaldo(private val herramientas: Herramientas) : Objeto("Respaldo") {
     }
 
     private fun terminoProceso(codigo: Int, porSenal: Boolean) {
-        // Terminó la copia al RAID: si falló se avisa y se sigue igual con el servidor
-        if (modo == Modo.Respaldar && fase == Fase.Raid && !cancelado && !porSenal) {
-            if (codigo == 0 || codigo == 23 || codigo == 24) anotar("Copia en el RAID de la PC: lista.")
-            else anotar("No se pudo copiar todo al RAID de la PC (código $codigo). El respaldo sigue en el servidor y el RAID se pone al día solo, más tarde.")
+        val cortada = cancelado || porSenal
+        val eraRaid = pasos.paso == Paso.Raid
+        val yaEstaba = pasos.codigoServidor != null
+        if (!eraRaid) ultimaCopia = codigo to cortada
+        val siguiente = pasos.terminoCopia(codigo, cortada)
+        if (eraRaid) {
+            if (cortada) ultimaCopia = codigo to true
+            else if (PasosRespaldo.termino(codigo)) anotar("Copia en el RAID de la PC: lista.")
+            else anotar("No se pudo copiar todo al RAID de la PC (código $codigo). El respaldo del servidor no depende de eso, y el RAID se pone al día solo, más tarde.")
             anotar("")
-            fase = Fase.Servidor
-            anterioresMovidos = 0
-            errorConexion = ""
-            sinDatos = false
-            ponerProgreso(0, "")
-            copiar(servidorActual)
-            return
+        } else if (modo == Modo.Respaldar && !simulando && !yaEstaba && pasos.codigoServidor != null) {
+            // Con la copia del servidor el respaldo ya está hecho, aunque falte la de la PC
+            anotarRespaldoHecho()
         }
-        // Si este respaldo prendió la PC estando apagada, se apaga antes de dar el resultado (pase lo que pase)
-        if (modo == Modo.Respaldar && RaidPc.seApaga(estadoPc) && fase != Fase.Apagar) {
-            finalPendiente = codigo to porSenal
-            fase = Fase.Apagar
-            ponerProgreso(-1, "")
-            ponerEstado("Apagando la PC de Sebastián (estaba apagada antes del respaldo)…")
-            conectarPc(servidorActual, RaidPc.APAGAR, "pc-apagar")
-            return
-        }
-        terminarTodo(codigo, porSenal)
+        seguir(siguiente)
     }
 
-    private fun terminarTodo(codigo: Int, porSenal: Boolean) {
+    private fun terminarTodo() {
+        // Si la copia del servidor se hizo, ese es el resultado: lo de la PC (o cancelar la espera) no lo cambia
+        val hecho = pasos.codigoServidor
+        val codigo = hecho ?: ultimaCopia.first
+        val cortado = hecho == null && (cancelado || ultimaCopia.second)
+        val sinSegundaCopia = cancelado && !pasos.raidHecho
+        soltarPc()
         contrasena = ""
         val eraRestauracion = modo == Modo.Restaurar
         ponerTrabajando(false)
@@ -616,7 +685,7 @@ class Respaldo(private val herramientas: Herramientas) : Objeto("Respaldo") {
         val sinCarpeta = modo == Modo.Listar && ((codigo == 23 && "change_dir" in todosLosAvisos) ||
             (conClave && "No such file" in todosLosAvisos))
         when {
-            cancelado || porSenal -> {
+            cortado -> {
                 ponerProgreso(-1, "")
                 ponerEstado(textoCancelado())
             }
@@ -630,16 +699,16 @@ class Respaldo(private val herramientas: Herramientas) : Objeto("Respaldo") {
                     ponerEstado("Terminó, pero algunos archivos no se pudieron traer (ver los avisos).", ERROR)
             }
             modo == Modo.Respaldar && codigo == 0 -> {
-                if (!simulando) anotarRespaldoHecho()
                 ponerProgreso(100, "")
-                ponerEstado(if (simulando) "Simulación completada: no se cambió nada." else "Respaldo completado.", EXITO)
+                ponerEstado(when {
+                    simulando -> "Simulación completada: no se cambió nada."
+                    sinSegundaCopia -> "Respaldo completado en el servidor (no se esperó la segunda copia, en la PC)."
+                    else -> "Respaldo completado."
+                }, EXITO)
                 if (simulando) mostrarResumen() else anotarAnteriores()
             }
             modo == Modo.Respaldar && (codigo == 23 || codigo == 24) -> {
-                if (!simulando) {
-                    anotarRespaldoHecho()
-                    anotarAnteriores()
-                }
+                if (!simulando) anotarAnteriores()
                 // Archivos que no se pudieron leer o que desaparecieron durante la copia
                 ponerProgreso(100, "")
                 ponerEstado(if (simulando) "Simulación completada, pero algunos archivos no se podrían copiar (ver los avisos)."

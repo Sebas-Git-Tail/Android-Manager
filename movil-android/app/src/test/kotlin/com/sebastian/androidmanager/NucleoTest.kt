@@ -11,6 +11,8 @@ import com.sebastian.androidmanager.nucleo.Eleccion
 import com.sebastian.androidmanager.nucleo.HistorialDescargas
 import com.sebastian.androidmanager.nucleo.OfertaVideo
 import com.sebastian.androidmanager.nucleo.OpcionesPistas
+import com.sebastian.androidmanager.nucleo.PasosRespaldo
+import com.sebastian.androidmanager.nucleo.PasosRespaldo.Paso
 import com.sebastian.androidmanager.nucleo.RaidPc
 import com.sebastian.androidmanager.nucleo.TrabajoServidor
 import com.sebastian.androidmanager.nucleo.argumentosEleccion
@@ -53,6 +55,85 @@ class NucleoTest {
             RaidPc.avisosApagado(0, listOf("Se está copiando otro respaldo: la PC se apaga sola cuando termine.")))
         assertEquals(listOf("La PC de Sebastián queda prendida:", "No la apago: alguien la está usando:", "- Steam abierto"),
             RaidPc.avisosApagado(3, listOf("No la apago: alguien la está usando:", "  - Steam abierto")))
+    }
+
+    // ── El orden del respaldo: RAID y servidor ──
+    private fun pasos() = PasosRespaldo(conPc = true, hayRutaRaid = true)
+
+    @Test fun ordenConLaPcPrendida() {
+        val p = pasos()
+        assertEquals(Paso.Raid, p.pcContesto(RaidPc.Estado.YaPrendida))
+        assertNull(p.pcTarda())                                         // el reloj ya no cambia nada
+        assertEquals(Paso.Servidor, p.terminoCopia(12, false))          // si falla el RAID, igual va al servidor
+        assertEquals(Paso.Fin, p.terminoCopia(0, false))                // ya estaba prendida: no se apaga
+        assertEquals(0, p.codigoServidor)
+        assertFalse(p.raidHecho)
+    }
+
+    @Test fun ordenConLaPcApagada() {
+        val p = pasos()
+        assertEquals(Paso.Servidor, p.pcTarda())
+        assertEquals(Paso.EsperarPc, p.terminoCopia(23, false))
+        assertEquals(Paso.Raid, p.pcContesto(RaidPc.Estado.Prendida))
+        assertEquals(Paso.ApagarPc, p.terminoCopia(12, false))          // el RAID falló: el del servidor sigue valiendo
+        assertEquals(23, p.codigoServidor)
+        assertEquals(Paso.Fin, p.terminoApagado())
+    }
+
+    @Test fun ordenSiLaPcContestaDuranteLaCopiaDelServidor() {
+        val p = pasos()
+        p.pcTarda()
+        assertNull(p.pcContesto(RaidPc.Estado.Despertada))              // sigue con el servidor
+        assertEquals(Paso.Raid, p.terminoCopia(0, false))
+        assertEquals(Paso.Fin, p.terminoCopia(0, false))                // estaba en reposo: queda prendida
+        assertTrue(p.raidHecho)
+    }
+
+    @Test fun ordenSiLaPcNoAparece() {
+        val p = pasos()
+        p.pcTarda()
+        assertEquals(Paso.EsperarPc, p.terminoCopia(0, false))
+        assertEquals(Paso.Fin, p.pcContesto(RaidPc.Estado.SinRespuesta))
+        assertEquals(0, p.codigoServidor)
+        assertEquals(Paso.Servidor, pasos().pcContesto(RaidPc.Estado.SinRespuesta))
+        // Contestó, pero este respaldo no tiene carpeta en el RAID
+        assertEquals(Paso.Servidor, PasosRespaldo(conPc = true, hayRutaRaid = false).pcContesto(RaidPc.Estado.YaPrendida))
+    }
+
+    @Test fun cancelarElRespaldo() {
+        // Esperando a la PC: el respaldo ya está en el servidor
+        val esperando = pasos().apply { pcTarda(); terminoCopia(0, false) }
+        assertEquals(Paso.Fin, esperando.cancelar())
+        assertEquals(0, esperando.codigoServidor)
+        assertTrue(esperando.pcEnCamino)                                // si se prende después, hay que apagarla
+        // Antes de copiar nada, o en medio de la copia del servidor: no hay respaldo
+        val buscando = pasos()
+        assertEquals(Paso.Fin, buscando.cancelar())
+        assertNull(buscando.codigoServidor)
+        val copiando = pasos().apply { pcTarda() }
+        assertNull(copiando.cancelar())                                 // primero se corta la copia
+        assertEquals(Paso.Fin, copiando.terminoCopia(0, true))
+        assertNull(copiando.codigoServidor)
+        // En medio de la segunda copia: vale el del servidor y se apaga la PC
+        val segunda = pasos().apply { pcTarda(); terminoCopia(0, false); pcContesto(RaidPc.Estado.Prendida) }
+        assertNull(segunda.cancelar())
+        assertEquals(Paso.ApagarPc, segunda.terminoCopia(143, true))
+        assertEquals(0, segunda.codigoServidor)
+        // En medio de la primera copia al RAID: cancelado, sin seguir con el servidor
+        val primera = pasos().apply { pcContesto(RaidPc.Estado.YaPrendida) }
+        assertEquals(Paso.Fin, primera.terminoCopia(143, true))
+        assertNull(primera.codigoServidor)
+    }
+
+    @Test fun elServidorFallaOEsSinPc() {
+        val falla = pasos().apply { pcTarda(); pcContesto(RaidPc.Estado.Prendida) }
+        assertEquals(Paso.ApagarPc, falla.terminoCopia(12, false))      // falló, pero la PC se apaga igual
+        assertNull(falla.codigoServidor)
+        // Una simulación o restaurar: solo el servidor
+        assertEquals(Paso.Fin, PasosRespaldo(conPc = false, hayRutaRaid = false).terminoCopia(0, false))
+        // La PC la había prendido un respaldo cancelado antes: la apaga este
+        val hereda = pasos().apply { pcContesto(RaidPc.Estado.YaPrendida); heredarApagado(); terminoCopia(0, false) }
+        assertEquals(Paso.ApagarPc, hereda.terminoCopia(0, false))
     }
 
     // ── rsync ──
